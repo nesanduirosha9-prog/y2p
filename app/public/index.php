@@ -47,6 +47,7 @@ use app\controllers\instructor\RequestsController;
 
 use app\controllers\coordinator\StaffController;
 use app\controllers\coordinator\LeaveRequestsController;
+use app\controllers\coordinator\AllocationsController;
 
 use app\controllers\in_charge\AccountsController;
 
@@ -255,6 +256,36 @@ $router->get('/workload/distribution', function (Request $request, Response $res
 // The Duty Scheduler is now a set of tabs on the Workload page.
 $router->get('/workload/scheduler', function (Request $request, Response $response) {
     $response->redirect('/workload/distribution?tab=week');
+});
+// Workload matrix writes (Coordinator only, JSON). Each literal path below
+// differs from the {param} paths of the same method in segment count or in a
+// literal segment, so none can shadow another:
+//   POST /workload/allocations (2) · /workload/allocations/move (3)
+//   DELETE /workload/allocations/{e}/{s} (4) · /workload/engagements/{id} (3)
+//   POST/DELETE /workload/staff/{code}/pause (4, literal "pause")
+$router->post('/workload/allocations', function (Request $request, Response $response) {
+    return (new AllocationsController())->assign($request, $response);
+});
+$router->post('/workload/allocations/move', function (Request $request, Response $response) {
+    return (new AllocationsController())->move($request, $response);
+});
+$router->delete('/workload/allocations/{engagement}/{staff}', function (Request $request, Response $response, array $params) {
+    return (new AllocationsController())->unassign($request, $response, $params);
+});
+$router->post('/workload/engagements', function (Request $request, Response $response) {
+    return (new AllocationsController())->createEngagement($request, $response);
+});
+$router->put('/workload/engagements/{id}', function (Request $request, Response $response, array $params) {
+    return (new AllocationsController())->updateEngagement($request, $response, $params);
+});
+$router->delete('/workload/engagements/{id}', function (Request $request, Response $response, array $params) {
+    return (new AllocationsController())->deleteEngagement($request, $response, $params);
+});
+$router->post('/workload/staff/{code}/pause', function (Request $request, Response $response, array $params) {
+    return (new AllocationsController())->pause($request, $response, $params);
+});
+$router->delete('/workload/staff/{code}/pause', function (Request $request, Response $response, array $params) {
+    return (new AllocationsController())->unpause($request, $response, $params);
 });
 
 // --- Evaluations -----------------------------------------------------------

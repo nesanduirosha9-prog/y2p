@@ -15,8 +15,12 @@
 //   - "needs attention" derived from the data (under-staffed, overloaded,
 //     inactive staff still allocated) instead of hand-coloured red cells.
 //
-// PROTOTYPE BOUNDARY: edits live in memory. Every mutation funnels through
-// assign() / unassign(), which is where the future POST goes.
+// Saving: every change goes through assign() / unassign() / move(), which
+// send it to coordinator/AllocationsController with fetch() and change the
+// page's copy of the data only AFTER the server says yes. The browser still
+// checks blockReason() first, for instant feedback, but the server re-checks
+// everything and its answer (and its message, on a refusal) is what counts.
+// The row ids are course_engagements.id from the database.
 (function () {
     const root = document.getElementById('wmPage');
     const dataEl = document.getElementById('wmData');
@@ -25,8 +29,9 @@
     const DATA = JSON.parse(dataEl.textContent);
     const canEdit = DATA.canEdit === true;
 
-    // Course rows are mutated in place by assign/unassign.
-    const courses = DATA.courses.map((c, i) => Object.assign({ _id: 'c' + i }, c));
+    // Course rows are mutated in place by assign/unassign/move. _id is the
+    // engagement's database id, the same value the endpoints take.
+    const courses = DATA.courses.map(c => Object.assign({ _id: c.id }, c));
     const staffByCode = {};
     DATA.staff.forEach(s => { staffByCode[s.code] = s; });
 
@@ -47,6 +52,31 @@
     ));
     const engagementLabel = k => ENGAGEMENTS[k] || k;
     const yearLabel = y => ({ 1: '1st', 2: '2nd', 3: '3rd', 4: '4th' }[y] || y) + ' year';
+
+    // fetch() wrapper, copied from js/lecture_halls.js. Always JSON:
+    // Request::getBody() only parses PUT/DELETE bodies when they are JSON.
+    // Resolves to the server's reply; rejects with the server's own message on
+    // any failure. If the reply is not JSON at all (a PHP error page), the
+    // .catch() turns it into {} so the generic message is shown instead.
+    function sendJson(method, url, body) {
+        return fetch(url, {
+            method: method,
+            headers: { 'Content-Type': 'application/json' },
+            body: body ? JSON.stringify(body) : undefined,
+        })
+            .then(res => res.json().catch(() => ({})).then(data => ({ ok: res.ok, data: data })))
+            .then(result => {
+                if (!result.ok || !result.data.success) {
+                    throw new Error(result.data.message || 'Something went wrong. Please try again.');
+                }
+                return result.data;
+            });
+    }
+
+    // Requests still waiting for an answer, as "rowId|code". A second click on
+    // the same thing is ignored until the first one is answered, so a double
+    // click sends one request, not two.
+    const pending = new Set();
 
     /** Recompute every staff member's load from the current allocations. */
     function computeLoad() {
@@ -347,32 +377,81 @@
     }
 
     // ------------------------------------------------------------- mutations
-    // The two functions the backend will replace with a POST. Everything that
-    // changes an allocation goes through here, so there is exactly one place to
-    // add the request and the failure handling.
+    // Everything that changes an allocation goes through these three, so there
+    // is exactly one place for the request and its failure handling. Each one:
+    //   1. checks in the browser first (instant feedback, no request wasted),
+    //   2. sends the change and waits,
+    //   3. only on success changes `courses`, tells History, redraws, toasts;
+    //      on a refusal shows the server's message and changes nothing.
+    // Each returns a Promise, so a caller that must redraw afterwards (the
+    // assign drawer) can wait with .then().
     function assign(courseId, code) {
         const c = courses.find(x => x._id === courseId);
-        if (!c || c.instructors.includes(code)) return;
+        if (!c || c.instructors.includes(code)) return Promise.resolve();
         const load = computeLoad();
-        if (!load[code]) return;
+        if (!load[code]) return Promise.resolve();
         const why = blockReason(load[code], c, medianLoad(load));
         if (why) {
             toast(code + ' can’t be assigned to ' + c.code + ': ' + why.toLowerCase(), 'warning');
-            return;
+            return Promise.resolve();
         }
-        c.instructors.push(code);
-        announce(c, code, 'added');
-        render();
-        toast(code + ' assigned to ' + c.code);
+        const key = courseId + '|' + code;
+        if (pending.has(key)) return Promise.resolve();
+        pending.add(key);
+
+        return sendJson('POST', '/workload/allocations', { engagement_id: c.id, staff_code: code })
+            .then(() => {
+                c.instructors.push(code);
+                announce(c, code, 'added');
+                render();
+                toast(code + ' assigned to ' + c.code);
+            })
+            .catch(err => toast(err.message, 'warning'))
+            .finally(() => pending.delete(key));
     }
 
     function unassign(courseId, code) {
         const c = courses.find(x => x._id === courseId);
-        if (!c || !c.instructors.includes(code)) return;
-        c.instructors = c.instructors.filter(x => x !== code);
-        announce(c, code, 'removed');
-        render();
-        toast(code + ' removed from ' + c.code);
+        if (!c || !c.instructors.includes(code)) return Promise.resolve();
+        const key = courseId + '|' + code;
+        if (pending.has(key)) return Promise.resolve();
+        pending.add(key);
+
+        const url = '/workload/allocations/' + encodeURIComponent(c.id) + '/' + encodeURIComponent(code);
+        return sendJson('DELETE', url)
+            .then(() => {
+                c.instructors = c.instructors.filter(x => x !== code);
+                announce(c, code, 'removed');
+                render();
+                toast(code + ' removed from ' + c.code);
+            })
+            .catch(err => toast(err.message, 'warning'))
+            .finally(() => pending.delete(key));
+    }
+
+    /**
+     * The rebalance panel's "Apply": `from` hands their place on this row to
+     * `to`. One request, so the server does both halves in one transaction
+     * and the row is never left half-moved. Resolves true if it was saved.
+     */
+    function move(courseId, from, to) {
+        const c = courses.find(x => x._id === courseId);
+        if (!c || !c.instructors.includes(from) || c.instructors.includes(to)) return Promise.resolve(false);
+        const key = courseId + '|' + from + '>' + to;
+        if (pending.has(key)) return Promise.resolve(false);
+        pending.add(key);
+
+        return sendJson('POST', '/workload/allocations/move', { engagement_id: c.id, from: from, to: to })
+            .then(() => {
+                c.instructors = c.instructors.filter(x => x !== from).concat(to);
+                announce(c, from, 'removed');
+                announce(c, to, 'added');
+                render();
+                toast(from + ' → ' + to + ' on ' + c.code);
+                return true;
+            })
+            .catch(err => { toast(err.message, 'warning'); return false; })
+            .finally(() => pending.delete(key));
     }
 
     /** Tells the History tab (js/workload_history.js) about a course change. */
@@ -577,10 +656,13 @@
     });
 
     el('wmDrawerBody').addEventListener('click', e => {
+        // assign/unassign now wait for the server, so redraw the drawer only
+        // once they have finished; redrawing straight away would show the old
+        // state. renderDrawer() itself does nothing if the drawer was closed.
         const addBtn = e.target.closest('[data-drawer-add]');
-        if (addBtn && drawerCourse) { assign(drawerCourse._id, addBtn.dataset.drawerAdd); renderDrawer(); return; }
+        if (addBtn && drawerCourse) { assign(drawerCourse._id, addBtn.dataset.drawerAdd).then(renderDrawer); return; }
         const rmBtn = e.target.closest('[data-drawer-remove]');
-        if (rmBtn && drawerCourse) { unassign(drawerCourse._id, rmBtn.dataset.drawerRemove); renderDrawer(); }
+        if (rmBtn && drawerCourse) { unassign(drawerCourse._id, rmBtn.dataset.drawerRemove).then(renderDrawer); }
     });
 
     el('wmDrawerSearch').addEventListener('input', renderDrawer);
@@ -603,9 +685,13 @@
             const moves = JSON.parse(el('wmBalanceBody').dataset.moves || '[]');
             const m = moves[Number(btn.dataset.applyMove)];
             if (!m) return;
-            unassign(m.course, m.from);
-            assign(m.course, m.to);
-            btn.outerHTML = '<span class="pill pill-active">Applied</span>';
+            // One move request (not unassign + assign), and the button only
+            // says "Applied" once the server has saved it.
+            btn.disabled = true;
+            move(m.course, m.from, m.to).then(saved => {
+                if (saved) btn.outerHTML = '<span class="pill pill-active">Applied</span>';
+                else btn.disabled = false;
+            });
         });
     }
 

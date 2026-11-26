@@ -29,8 +29,15 @@
 --                    event_date = the DUTY's date (so History groups it by
 --                    the week it happens in), duty_id and hours set.
 -- `note` is the human reason ("covering MAB (Sick leave)", "account
--- deactivated"). `occurred_at` is when the row was written; `actor_code` is
--- who did it (NULL for a system action).
+-- deactivated"). `actor_code` is who did it (NULL for a system action).
+--
+-- `occurred_at` is when the row was written, to the MICROSECOND
+-- (TIMESTAMP(6)). One action often writes several rows in the same second,
+-- e.g. a move logs "removed" and then "added", so a whole-second timestamp
+-- could not say which came first. Each record() call is its own INSERT
+-- statement, and MariaDB takes CURRENT_TIMESTAMP(6) per statement, so rows
+-- written one after another get increasing times. Ordering by occurred_at
+-- therefore replays events in the order the code wrote them.
 --
 -- This is the workload domain's own history. It is not the department-wide
 -- activity log (Part 3's audit_log / AuditService, which records who did what
@@ -45,7 +52,7 @@
 --   actor gone -> keep the event, forget who did it (SET NULL)
 CREATE TABLE allocation_log (
     id             CHAR(36)     NOT NULL PRIMARY KEY,
-    occurred_at    TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    occurred_at    TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     kind           ENUM('duty','course') NOT NULL,
     event_date     DATE         NOT NULL,
     staff_code     VARCHAR(12)  NOT NULL,

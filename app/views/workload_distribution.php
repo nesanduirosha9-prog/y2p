@@ -23,7 +23,7 @@
 // WorkloadController::COPY. $tabs lists the tabs this position may see; $tab is
 // the one to open on (?tab=).
 
-use app\core\WorkloadPrototypeData;
+use app\models\CourseWorkloadModel;
 
 // Server-side first paint of the active tab, so nothing flashes before
 // workload_hub.js runs.
@@ -103,7 +103,7 @@ $panel = fn(string ...$t) => in_array($tab, $t, true) ? '' : 'hidden';
                         <label class="wm-filter-label" for="wmEngagement">Engagement</label>
                         <select class="wm-select" id="wmEngagement">
                             <option value="all">All types</option>
-                            <?php foreach (WorkloadPrototypeData::ENGAGEMENTS as $key => $label): ?>
+                            <?php foreach (CourseWorkloadModel::ENGAGEMENTS as $key => $label): ?>
                                 <option value="<?= htmlspecialchars($key) ?>"><?= htmlspecialchars($label) ?></option>
                             <?php endforeach; ?>
                         </select>

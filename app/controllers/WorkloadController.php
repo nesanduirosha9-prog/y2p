@@ -5,6 +5,7 @@ namespace app\controllers;
 use app\core\Controller;
 use app\core\Request;
 use app\core\WorkloadPrototypeData;
+use app\models\CourseWorkloadModel;
 
 // WorkloadController: the department-wide workload screens.
 //
@@ -24,6 +25,11 @@ use app\core\WorkloadPrototypeData;
 //   history                 every allocation over time — duties (auto,
 //                           manual, cover, replacement) and course changes.
 //                           Both positions; read-only.
+//
+// Data: the Courses matrix reads the database through CourseWorkloadModel
+// (Part 1, Phase 1). The scheduler tabs and History still read
+// WorkloadPrototypeData until Phases 2–5 replace them, so for now they show
+// the fixture's staff (TSR, BMC, …) while the matrix shows the real ones.
 //
 // Note this is NOT instructor/WorkloadController, which is the personal
 // "My Workload" page at /workload — a different screen for a different reader.
@@ -76,6 +82,12 @@ class WorkloadController extends Controller
             $tab = 'courses';
         }
 
+        // The matrix, from the database. Same shapes as the fixture methods
+        // they replace, so the view and workload_matrix.js are unchanged.
+        $model   = new CourseWorkloadModel();
+        $roster  = $model->roster();
+        $courses = $model->courses(CourseWorkloadModel::semesterNumber());
+
         return $this->render('workload_distribution', [
             'title' => $copy['title'],
             'css_file' => ['/css/directory.css', '/css/workload_matrix.css', '/css/scheduler.css', '/css/workload_history.css'],
@@ -89,14 +101,14 @@ class WorkloadController extends Controller
             'canEdit' => $isCoordinator,
             // One payload per half, rendered client-side by
             // js/workload_matrix.js and js/scheduler.js. The views carry no
-            // data of their own — swapping WorkloadPrototypeData for real
-            // models is a change to this class alone. See
-            // app/core/WorkloadPrototypeData.php.
+            // data of their own, so swapping a fixture for a model is a change
+            // to this class alone.
             'matrixData' => [
-                'courses'     => WorkloadPrototypeData::courses(),
-                'staff'       => WorkloadPrototypeData::staff(),
-                'load'        => WorkloadPrototypeData::staffLoad(),
-                'engagements' => WorkloadPrototypeData::ENGAGEMENTS,
+                'courses'     => $courses,
+                'staff'       => $roster,
+                // [] = no duties yet; Phase 3 passes this week's duties.
+                'load'        => CourseWorkloadModel::staffLoad($roster, $courses, []),
+                'engagements' => CourseWorkloadModel::ENGAGEMENTS,
                 'canEdit'     => $isCoordinator,
                 // Dates edits made this session in the History tab.
                 'today'       => WorkloadPrototypeData::week()['from'],
