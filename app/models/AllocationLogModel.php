@@ -11,7 +11,7 @@ use app\core\Uuid;
 // The log is APPEND-ONLY: this class only ever INSERTs. Nothing in the
 // application UPDATEs or DELETEs a log row, so History is a record of what
 // happened that nobody can edit afterwards. The tables that hold the CURRENT
-// state (engagement_staff, duty_assignments) delete rows freely, because
+// state (course_support_staff, duty_assignments) delete rows freely, because
 // every change to them writes its event here first.
 //
 // record() uses the shared Database::getConnection(), the same PDO object
@@ -37,7 +37,6 @@ class AllocationLogModel
             'start_hour'     => null,
             'duration_hours' => null,
             'duty_id'        => null,
-            'engagement_id'  => null,
             'actor_code'     => null,
         ];
 
@@ -48,10 +47,10 @@ class AllocationLogModel
         Database::getConnection()->prepare(
             "INSERT INTO allocation_log (id, kind, event_date, staff_code, how, note,
                     course_code, course_name, lecturer_code, lecturer_name, title,
-                    start_hour, duration_hours, duty_id, engagement_id, actor_code)
+                    start_hour, duration_hours, duty_id, actor_code)
              VALUES (:id, :kind, :event_date, :staff_code, :how, :note,
                     :course_code, :course_name, :lecturer_code, :lecturer_name, :title,
-                    :start_hour, :duration_hours, :duty_id, :engagement_id, :actor_code)"
+                    :start_hour, :duration_hours, :duty_id, :actor_code)"
         )->execute($params);
     }
 }

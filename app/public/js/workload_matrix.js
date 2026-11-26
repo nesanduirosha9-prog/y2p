@@ -20,7 +20,13 @@
 // page's copy of the data only AFTER the server says yes. The browser still
 // checks blockReason() first, for instant feedback, but the server re-checks
 // everything and its answer (and its message, on a refusal) is what counts.
-// The row ids are course_engagements.id from the database.
+// One row per course: the rows come from the officer's timetable (see
+// CourseWorkloadModel::courses()), so a row's id is simply its course code.
+//
+// "Suggest allocation" (suggestPlan()) first proposes people for every course
+// below its target, then moves that even out the load. It is advice worked out
+// here in the browser; each Apply is a normal assign/move, re-checked by the
+// server.
 (function () {
     const root = document.getElementById('wmPage');
     const dataEl = document.getElementById('wmData');
@@ -29,13 +35,14 @@
     const DATA = JSON.parse(dataEl.textContent);
     const canEdit = DATA.canEdit === true;
 
-    // Course rows are mutated in place by assign/unassign/move. _id is the
-    // engagement's database id, the same value the endpoints take.
-    const courses = DATA.courses.map(c => Object.assign({ _id: c.id }, c));
+    // Course rows are mutated in place by assign/unassign/move/setTarget. _id
+    // is the course code, the same value the endpoints take.
+    const courses = DATA.courses.map(c => Object.assign({ _id: c.code }, c));
     const staffByCode = {};
     DATA.staff.forEach(s => { staffByCode[s.code] = s; });
 
-    const ENGAGEMENTS = DATA.engagements;
+    const SESSION_TYPES = DATA.sessionTypes;
+    const DEFAULT_TARGET = DATA.defaultTarget;
 
     // Load thresholds, in weekly hours. Derived from the median so the bands
     // stay meaningful whatever the department's size.
@@ -43,14 +50,14 @@
 
     const BAND_LABEL = { over: 'Overloaded', heavy: 'Heavy', ok: 'Balanced', under: 'Under-used' };
 
-    const state = { view: 'course', search: '', year: 'all', program: 'all', engagement: 'all', staff: null };
+    const state = { view: 'course', search: '', year: 'all', program: 'all', sessionType: 'all', staff: null };
 
     // ---------------------------------------------------------------- helpers
     const el = id => document.getElementById(id);
     const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, m => (
         { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]
     ));
-    const engagementLabel = k => ENGAGEMENTS[k] || k;
+    const typeLabel = k => SESSION_TYPES[k] || k;
     const yearLabel = y => ({ 1: '1st', 2: '2nd', 3: '3rd', 4: '4th' }[y] || y) + ' year';
 
     // fetch() wrapper, copied from js/lecture_halls.js. Always JSON:
@@ -73,7 +80,7 @@
             });
     }
 
-    // Requests still waiting for an answer, as "rowId|code". A second click on
+    // Requests still waiting for an answer, as "COURSE|code". A second click on
     // the same thing is ignored until the first one is answered, so a double
     // click sends one request, not two.
     const pending = new Set();
@@ -123,6 +130,7 @@
      * sessions are modelled. Advisory only — the server must re-check.
      */
     function blockReason(l, c, med) {
+        if (c.has_sessions === false) return 'Course has no timetable sessions';
         if (!l.active) return 'Inactive';
         if (l.paused) return 'Temporarily paused';
         if (med && l.hours + (Number(c.hours) || 0) >= med * BAND.overload) return 'Would be overloaded';
@@ -134,6 +142,9 @@
         const out = [];
         if (c.instructors.length < c.target) {
             out.push('Needs ' + (c.target - c.instructors.length) + ' more (' + c.instructors.length + ' of ' + c.target + ')');
+        }
+        if (c.has_sessions === false) {
+            out.push('No timetable sessions this semester');
         }
         c.instructors.forEach(code => {
             const s = staffByCode[code];
@@ -155,11 +166,11 @@
         return courses.filter(c => {
             if (state.year !== 'all' && String(c.year) !== state.year) return false;
             if (state.program !== 'all' && c.program !== state.program) return false;
-            if (state.engagement !== 'all' && c.engagement !== state.engagement) return false;
+            if (state.sessionType !== 'all' && c.session_type !== state.sessionType) return false;
             if (state.staff && !c.instructors.includes(state.staff)) return false;
             if (q) {
                 const hay = (c.code + ' ' + c.name + ' ' + c.lecturer + ' ' + c.lecturer_name + ' ' +
-                    c.program + ' ' + engagementLabel(c.engagement) + ' ' + c.instructors.join(' ')).toLowerCase();
+                    c.program + ' ' + typeLabel(c.session_type) + ' ' + c.instructors.join(' ')).toLowerCase();
                 if (!hay.includes(q)) return false;
             }
             return true;
@@ -231,7 +242,7 @@
                 <th style="min-width:190px;">Title</th>
                 <th style="width:120px;">Scope</th>
                 <th style="width:150px;">Lecturer in-charge</th>
-                <th style="width:150px;">Engagement</th>
+                <th style="width:150px;">Session type</th>
                 <th style="min-width:300px;">Assigned staff</th>
                 <th style="width:120px;text-align:right;">Status</th>
             </tr>`;
@@ -265,7 +276,7 @@
                     </td>
                     <td>${codeBadge(c.lecturer, 'lecturer', { title: c.lecturer_name })}</td>
                     <td>
-                        <span class="wm-duty-type">${esc(engagementLabel(c.engagement))}</span>
+                        <span class="wm-duty-type">${esc(typeLabel(c.session_type))}</span>
                         <span class="wm-hours-note">${esc(c.hours)}h/wk</span>
                     </td>
                     <td>
@@ -336,7 +347,7 @@
                     <td>
                         <div class="wm-instructors-list">
                             ${x.rows.map(c => codeBadge(c.code, 'course', {
-                                title: c.name + ' — ' + engagementLabel(c.engagement) + ', ' + c.hours + 'h/week',
+                                title: c.name + ' — ' + typeLabel(c.session_type) + ', ' + c.hours + 'h/week',
                                 inner: canEdit ? `<button type="button" class="wm-chip-x" data-remove="${esc(c._id)}|${esc(l.code)}" title="Remove from ${esc(c.code)}" aria-label="Remove from ${esc(c.code)}">&times;</button>` : '',
                             })).join('') || '<span class="wm-none">No allocations</span>'}
                         </div>
@@ -365,7 +376,7 @@
 
         el('wmEmpty').hidden = count > 0;
         const filtered = state.search || state.year !== 'all' || state.program !== 'all' ||
-            state.engagement !== 'all' || state.staff;
+            state.sessionType !== 'all' || state.staff;
         el('wmClearFilters').hidden = !filtered;
         el('wmResultCount').textContent = filtered
             ? `Showing ${count} of ${courses.length} allocations`
@@ -387,26 +398,27 @@
     // assign drawer) can wait with .then().
     function assign(courseId, code) {
         const c = courses.find(x => x._id === courseId);
-        if (!c || c.instructors.includes(code)) return Promise.resolve();
+        if (!c || c.instructors.includes(code)) return Promise.resolve(false);
         const load = computeLoad();
-        if (!load[code]) return Promise.resolve();
+        if (!load[code]) return Promise.resolve(false);
         const why = blockReason(load[code], c, medianLoad(load));
         if (why) {
             toast(code + ' can’t be assigned to ' + c.code + ': ' + why.toLowerCase(), 'warning');
-            return Promise.resolve();
+            return Promise.resolve(false);
         }
         const key = courseId + '|' + code;
-        if (pending.has(key)) return Promise.resolve();
+        if (pending.has(key)) return Promise.resolve(false);
         pending.add(key);
 
-        return sendJson('POST', '/workload/allocations', { engagement_id: c.id, staff_code: code })
+        return sendJson('POST', '/workload/allocations', { course_code: c.code, staff_code: code })
             .then(() => {
                 c.instructors.push(code);
                 announce(c, code, 'added');
                 render();
                 toast(code + ' assigned to ' + c.code);
+                return true;
             })
-            .catch(err => toast(err.message, 'warning'))
+            .catch(err => { toast(err.message, 'warning'); return false; })
             .finally(() => pending.delete(key));
     }
 
@@ -417,7 +429,7 @@
         if (pending.has(key)) return Promise.resolve();
         pending.add(key);
 
-        const url = '/workload/allocations/' + encodeURIComponent(c.id) + '/' + encodeURIComponent(code);
+        const url = '/workload/allocations/' + encodeURIComponent(c.code) + '/' + encodeURIComponent(code);
         return sendJson('DELETE', url)
             .then(() => {
                 c.instructors = c.instructors.filter(x => x !== code);
@@ -430,7 +442,7 @@
     }
 
     /**
-     * The rebalance panel's "Apply": `from` hands their place on this row to
+     * An "Even out" suggestion's Apply: `from` hands their place on this course to
      * `to`. One request, so the server does both halves in one transaction
      * and the row is never left half-moved. Resolves true if it was saved.
      */
@@ -441,13 +453,37 @@
         if (pending.has(key)) return Promise.resolve(false);
         pending.add(key);
 
-        return sendJson('POST', '/workload/allocations/move', { engagement_id: c.id, from: from, to: to })
+        return sendJson('POST', '/workload/allocations/move', { course_code: c.code, from: from, to: to })
             .then(() => {
                 c.instructors = c.instructors.filter(x => x !== from).concat(to);
                 announce(c, from, 'removed');
                 announce(c, to, 'added');
                 render();
                 toast(from + ' → ' + to + ' on ' + c.code);
+                return true;
+            })
+            .catch(err => { toast(err.message, 'warning'); return false; })
+            .finally(() => pending.delete(key));
+    }
+
+    /**
+     * Changes how many instructors a course needs. `target` is a number, or
+     * null to go back to the default. The row only changes once the server
+     * has saved it (and the server's answer says what the target is now).
+     */
+    function setTarget(courseId, target) {
+        const c = courses.find(x => x._id === courseId);
+        if (!c) return Promise.resolve(false);
+        const key = courseId + '|target';
+        if (pending.has(key)) return Promise.resolve(false);
+        pending.add(key);
+
+        return sendJson('PUT', '/workload/courses/' + encodeURIComponent(c.code) + '/target', { target: target })
+            .then(res => {
+                c.target = res.target;
+                c.target_is_default = res.target_is_default;
+                render();
+                toast(c.code + ' now needs ' + c.target + (c.target_is_default ? ' (the default)' : ''));
                 return true;
             })
             .catch(err => { toast(err.message, 'warning'); return false; })
@@ -465,7 +501,7 @@
             course_name: c.name,
             lecturer: c.lecturer,
             lecturer_name: c.lecturer_name,
-            title: engagementLabel(c.engagement),
+            title: typeLabel(c.session_type),
             slots: [],
             how,
             note: 'this session',
@@ -509,6 +545,7 @@
         drawerCourse = c;
         el('wmDrawerTitle').textContent = c.code + ' — ' + c.name;
         el('wmDrawerSearch').value = '';
+        renderTarget();
         renderDrawer();
         showDrawer('wmDrawer');
         el('wmDrawerSearch').focus();
@@ -528,7 +565,7 @@
         const med = medianLoad(load);
         const q = el('wmDrawerSearch').value.trim().toLowerCase();
 
-        el('wmDrawerSub').textContent = engagementLabel(c.engagement) + ' · ' +
+        el('wmDrawerSub').textContent = typeLabel(c.session_type) + ' · ' +
             c.instructors.length + ' of ' + c.target + ' assigned · ' + c.hours + 'h per person';
 
         // Lightest first — the fair pick is the top of the list, which is the
@@ -552,53 +589,163 @@
         }).join('') || '<p class="dir-empty">No staff match that search.</p>';
     }
 
-    // ------------------------------------------------------------- rebalance
-    // Pairs the most-loaded person with the least-loaded who could take one of
-    // their courses. Advice only — the Coordinator applies it or ignores it.
-    function renderBalance() {
-        const load = computeLoad();
-        const active = Object.values(load).filter(l => l.active && !l.paused);
-        const med = median(active.map(l => l.hours));
-        const heavy = active.filter(l => bandFor(l.hours, med) === 'over' || bandFor(l.hours, med) === 'heavy')
-            .sort((a, b) => b.hours - a.hours);
-        const light = active.filter(l => bandFor(l.hours, med) === 'under')
-            .sort((a, b) => a.hours - b.hours);
+    /**
+     * The target editor at the top of the assign drawer (Coordinator only).
+     * Drawn when the drawer opens and after a save, not on every search
+     * keystroke, so a number being typed is not wiped.
+     */
+    function renderTarget() {
+        const box = el('wmDrawerTarget');
+        if (!canEdit || !drawerCourse) { box.hidden = true; return; }
+        const c = drawerCourse;
+        box.hidden = false;
+        box.innerHTML = `
+            <label for="wmTargetInput">Target</label>
+            <input type="number" id="wmTargetInput" min="1" max="20" step="1" value="${esc(c.target)}">
+            <button type="button" class="wm-cand-btn" data-target-save>Save</button>
+            ${c.target_is_default
+                ? `<span class="wm-target-default">the default (${esc(DEFAULT_TARGET)})</span>`
+                : `<button type="button" class="wm-cand-btn is-remove" data-target-reset>Reset to default (${esc(DEFAULT_TARGET)})</button>`}`;
+    }
 
-        const moves = [];
-        heavy.forEach(h => {
-            const theirs = courses.filter(c => c.instructors.includes(h.code));
-            theirs.forEach(c => {
-                if (moves.length >= 6) return;
-                const taker = light.find(l => !c.instructors.includes(l.code));
-                if (taker) {
-                    moves.push({ course: c, from: h, to: taker });
-                    taker.hours += c.hours;
-                    h.hours -= c.hours;
-                }
+    // ------------------------------------------------------ suggest allocation
+    // Two passes over a COPY of the current load (the "projected" load), so
+    // every suggestion already counts the ones before it:
+    //
+    //  1. Fill gaps. Round by round, every course below its target gets one
+    //     more person, the course missing the most going first. The person is
+    //     the one with the lowest projected hours who may join: active, not
+    //     paused, not already on it, and not overloaded once they take it
+    //     (blockReason(), the rule the server enforces too). Rounds stop when
+    //     every course is full or nobody can be added any more; a course still
+    //     short is reported with the reason.
+    //  2. Even out. Then, while someone is heavy or overloaded, one of their
+    //     courses is handed to the lightest person who may take it (same
+    //     blockReason() check) and who stays out of the heavy band afterwards,
+    //     but only if that narrows the gap: the taker must end up below where
+    //     the giver was. Each such move makes the loads strictly more even, so
+    //     the loop always ends; it stops at 6 moves anyway. Bands and loads
+    //     are recomputed after every move, so nobody is suggested again once
+    //     they are no longer the lightest.
+    //     (The taker does NOT have to be "under-used": once the gaps are
+    //     filled the median rises and often nobody is, while someone can still
+    //     be carrying far more than everyone else.)
+    //
+    // Nothing here saves anything: each suggestion's Apply calls assign() or
+    // move(), and the server re-checks it.
+    let plan = { steps: [], unfilled: [] };
+
+    function suggestPlan() {
+        const proj = {};                       // code -> projected load entry
+        Object.values(computeLoad()).forEach(l => { proj[l.code] = Object.assign({}, l); });
+        const onCourse = {};                   // course id -> Set of codes, projected
+        courses.forEach(c => { onCourse[c._id] = new Set(c.instructors); });
+
+        const steps = [];
+        const missing = c => c.target - onCourse[c._id].size;
+
+        // 1. Fill gaps, one place per course per round.
+        let addedThisRound = true;
+        while (addedThisRound) {
+            addedThisRound = false;
+            const short = courses
+                .filter(c => c.has_sessions && missing(c) > 0)
+                .sort((a, b) => missing(b) - missing(a) || a.code.localeCompare(b.code));
+            short.forEach(c => {
+                const med = medianLoad(proj);
+                const pick = Object.values(proj)
+                    .filter(l => !onCourse[c._id].has(l.code) && blockReason(l, c, med) === '')
+                    .sort((a, b) => a.hours - b.hours || a.code.localeCompare(b.code))[0];
+                if (!pick) return;
+                steps.push({ kind: 'fill', course: c._id, to: pick.code });
+                onCourse[c._id].add(pick.code);
+                pick.hours += c.hours;
+                pick.courses++;
+                addedThisRound = true;
             });
-        });
+        }
+        const unfilled = courses
+            .filter(c => c.has_sessions && missing(c) > 0)
+            .map(c => ({ course: c._id, missing: missing(c) }));
 
-        el('wmBalanceBody').innerHTML = moves.length ? `
-            <p class="wm-balance-intro">${moves.length} move${moves.length === 1 ? '' : 's'} would flatten the load.
-               Nothing is applied until you press Apply.</p>
-            ${moves.map((m, i) => `
+        // 2. Even out.
+        for (let moves = 0; moves < 6; moves++) {
+            const med = medianLoad(proj);
+            const usable = Object.values(proj).filter(l => l.active && !l.paused);
+            const heavy = usable
+                .filter(l => ['over', 'heavy'].includes(bandFor(l.hours, med)))
+                .sort((a, b) => b.hours - a.hours || a.code.localeCompare(b.code));
+            let found = null;
+            for (const from of heavy) {
+                // Only a course they are really on today (not one a fill just
+                // suggested), so the move can be applied as it stands.
+                const theirs = courses.filter(c => c.has_sessions && c.instructors.includes(from.code) && onCourse[c._id].has(from.code));
+                for (const c of theirs) {
+                    const to = usable
+                        .filter(l => !onCourse[c._id].has(l.code) && blockReason(l, c, med) === '' &&
+                            !['over', 'heavy'].includes(bandFor(l.hours + c.hours, med)) &&
+                            l.hours + c.hours < from.hours)
+                        .sort((a, b) => a.hours - b.hours || a.code.localeCompare(b.code))[0];
+                    if (to) { found = { c, from, to }; break; }
+                }
+                if (found) break;
+            }
+            if (!found) break;
+            steps.push({ kind: 'move', course: found.c._id, from: found.from.code, to: found.to.code });
+            onCourse[found.c._id].delete(found.from.code);
+            onCourse[found.c._id].add(found.to.code);
+            found.from.hours -= found.c.hours;
+            found.to.hours += found.c.hours;
+        }
+
+        return { steps, unfilled };
+    }
+
+    /** Draws the suggestions into the drawer, with one Apply per step. */
+    function renderSuggestions() {
+        plan = suggestPlan();
+        const byId = id => courses.find(c => c._id === id);
+        const row = (st, i) => {
+            const c = byId(st.course);
+            const who = st.kind === 'fill'
+                ? `<i class="fa-solid fa-plus"></i> ${codeBadge(st.to, 'staff', { title: (staffByCode[st.to] || {}).name })}`
+                : `${codeBadge(st.from, 'staff', { title: (staffByCode[st.from] || {}).name })}
+                   <i class="fa-solid fa-arrow-right"></i>
+                   ${codeBadge(st.to, 'staff', { title: (staffByCode[st.to] || {}).name })}`;
+            return `
                 <div class="wm-balance-row">
                     <div class="wm-balance-course">
-                        ${codeBadge(m.course.code, 'course', { title: m.course.name })}
-                        <span class="wm-balance-eng">${esc(engagementLabel(m.course.engagement))}</span>
+                        ${codeBadge(c.code, 'course', { title: c.name })}
+                        <span class="wm-balance-type">${esc(typeLabel(c.session_type))} · ${esc(c.hours)}h</span>
                     </div>
-                    <div class="wm-balance-move">
-                        ${codeBadge(m.from.code, 'staff', { title: m.from.name })}
-                        <i class="fa-solid fa-arrow-right"></i>
-                        ${codeBadge(m.to.code, 'staff', { title: m.to.name })}
-                    </div>
-                    <button type="button" class="btn-secondary-sm" data-apply-move="${i}">Apply</button>
-                </div>`).join('')}
-        ` : '<p class="dir-empty">The load is already even — no moves worth making.</p>';
+                    <div class="wm-balance-move">${who}</div>
+                    <button type="button" class="btn-secondary-sm" data-apply-step="${i}">Apply</button>
+                </div>`;
+        };
 
-        el('wmBalanceBody').dataset.moves = JSON.stringify(
-            moves.map(m => ({ course: m.course._id, from: m.from.code, to: m.to.code }))
-        );
+        const fills = plan.steps.map((st, i) => [st, i]).filter(([st]) => st.kind === 'fill');
+        const moves = plan.steps.map((st, i) => [st, i]).filter(([st]) => st.kind === 'move');
+        const notes = plan.unfilled.map(u => {
+            const c = byId(u.course);
+            return `<p class="wm-balance-note">${esc(c.code)} still needs ${esc(u.missing)} more: everyone left is already on it, paused, inactive, or would be overloaded.</p>`;
+        }).join('');
+
+        el('wmBalanceBody').innerHTML = (plan.steps.length || notes) ? `
+            <p class="wm-balance-intro">Nothing is saved until you press Apply. Each one is checked again by the server.</p>
+            ${fills.length || notes ? `<p class="wm-balance-section">Fill gaps · ${fills.length}</p>` : ''}
+            ${fills.map(([st, i]) => row(st, i)).join('')}
+            ${notes}
+            ${moves.length ? `<p class="wm-balance-section">Even out · ${moves.length}</p>` : ''}
+            ${moves.map(([st, i]) => row(st, i)).join('')}
+        ` : '<p class="dir-empty">Every course has its target and the load is even — nothing to suggest.</p>';
+
+        el('wmBalanceApplyAll').hidden = plan.steps.length === 0;
+        el('wmBalanceApplyAll').disabled = false;
+    }
+
+    /** Applies one suggestion through the normal mutations. Resolves true if saved. */
+    function applyStep(st) {
+        return st.kind === 'fill' ? assign(st.course, st.to) : move(st.course, st.from, st.to);
     }
 
     // ----------------------------------------------------------------- wiring
@@ -613,14 +760,14 @@
     el('wmSearch').addEventListener('input', e => { state.search = e.target.value; render(); });
     el('wmYear').addEventListener('change', e => { state.year = e.target.value; render(); });
     el('wmProgram').addEventListener('change', e => { state.program = e.target.value; render(); });
-    el('wmEngagement').addEventListener('change', e => { state.engagement = e.target.value; render(); });
+    el('wmSessionType').addEventListener('change', e => { state.sessionType = e.target.value; render(); });
 
     el('wmClearFilters').addEventListener('click', () => {
-        Object.assign(state, { search: '', year: 'all', program: 'all', engagement: 'all', staff: null });
+        Object.assign(state, { search: '', year: 'all', program: 'all', sessionType: 'all', staff: null });
         el('wmSearch').value = '';
         el('wmYear').value = 'all';
         el('wmProgram').value = 'all';
-        el('wmEngagement').value = 'all';
+        el('wmSessionType').value = 'all';
         render();
     });
 
@@ -671,26 +818,62 @@
     el('wmDrawerBackdrop').addEventListener('click', () => closeDrawers());
     window.addEventListener('popstate', () => closeDrawers(true));
 
+    // Target editor in the assign drawer: Save, Enter, or Reset to default.
+    function saveTarget() {
+        const n = Number(el('wmTargetInput').value);
+        if (!Number.isInteger(n) || n < 1 || n > 20) {
+            toast('Target must be a whole number from 1 to 20.', 'warning');
+            return;
+        }
+        setTarget(drawerCourse._id, n).then(() => { renderTarget(); renderDrawer(); });
+    }
+    el('wmDrawerTarget').addEventListener('click', e => {
+        if (!drawerCourse) return;
+        if (e.target.closest('[data-target-save]')) { saveTarget(); return; }
+        if (e.target.closest('[data-target-reset]')) {
+            setTarget(drawerCourse._id, null).then(() => { renderTarget(); renderDrawer(); });
+        }
+    });
+    el('wmDrawerTarget').addEventListener('keydown', e => {
+        if (e.key === 'Enter' && e.target.id === 'wmTargetInput' && drawerCourse) { e.preventDefault(); saveTarget(); }
+    });
+
     const balanceBtn = el('wmBalanceBtn');
     if (balanceBtn) {
-        balanceBtn.addEventListener('click', () => { renderBalance(); el('wmBalanceModal').hidden = false; });
+        balanceBtn.addEventListener('click', () => { renderSuggestions(); el('wmBalanceModal').hidden = false; });
         el('wmBalanceClose').addEventListener('click', () => { el('wmBalanceModal').hidden = true; });
         el('wmBalanceDismiss').addEventListener('click', () => { el('wmBalanceModal').hidden = true; });
         el('wmBalanceModal').addEventListener('click', e => {
             if (e.target === el('wmBalanceModal')) el('wmBalanceModal').hidden = true;
         });
+
+        // One suggestion's Apply: the button says "Applied" only once saved.
         el('wmBalanceBody').addEventListener('click', e => {
-            const btn = e.target.closest('[data-apply-move]');
+            const btn = e.target.closest('[data-apply-step]');
             if (!btn) return;
-            const moves = JSON.parse(el('wmBalanceBody').dataset.moves || '[]');
-            const m = moves[Number(btn.dataset.applyMove)];
-            if (!m) return;
-            // One move request (not unassign + assign), and the button only
-            // says "Applied" once the server has saved it.
+            const st = plan.steps[Number(btn.dataset.applyStep)];
+            if (!st || st.done) return;
             btn.disabled = true;
-            move(m.course, m.from, m.to).then(saved => {
-                if (saved) btn.outerHTML = '<span class="pill pill-active">Applied</span>';
+            applyStep(st).then(saved => {
+                if (saved) { st.done = true; btn.outerHTML = '<span class="pill pill-active">Applied</span>'; }
                 else btn.disabled = false;
+            });
+        });
+
+        // Apply all: one step after another (each waits for the server), and
+        // stop at the first refusal so nothing is applied on a stale plan.
+        // Then work the suggestions out again from what was really saved.
+        el('wmBalanceApplyAll').addEventListener('click', () => {
+            const btn = el('wmBalanceApplyAll');
+            btn.disabled = true;
+            const todo = plan.steps.filter(st => !st.done);
+            let applied = 0;
+            todo.reduce(
+                (chain, st) => chain.then(ok => ok ? applyStep(st).then(saved => { if (saved) applied++; return saved; }) : false),
+                Promise.resolve(true)
+            ).then(allSaved => {
+                toast(allSaved ? 'Applied all ' + applied + ' suggestions.' : 'Applied ' + applied + ' of ' + todo.length + '; stopped at the first refusal.', allSaved ? 'success' : 'warning');
+                renderSuggestions();
             });
         });
     }

@@ -90,8 +90,8 @@ header comment for the reasoning behind its specific key.
 | `messages` | `013_create_messages.sql` | PK is a UUID |
 | `reschedule_requests` | `014_create_reschedule_requests.sql` | PK is a UUID |
 | `support_requests` | `015_create_support_requests.sql` | PK is a UUID |
-| `course_engagements` | `040_create_course_engagements.sql` | Workload matrix rows: one per course × engagement type, with hours/week and target headcount; PK is a UUID |
-| `engagement_staff` | `041_create_engagement_staff.sql` | Who is allocated to each engagement; PK `(engagement_id, staff_code)` |
+| `course_support` | `040_create_course_support.sql` | Workload: the Coordinator's target headcount per course, only when it differs from the default (4); PK `course_code`. The matrix rows themselves come from `timetable_sessions` |
+| `course_support_staff` | `041_create_course_support_staff.sql` | Workload: who is allocated to each course; PK `(course_code, staff_code)` |
 | `allocation_pauses` | `042_create_allocation_pauses.sql` | A row = the member is temporarily paused from new allocations; PK `staff_code` |
 | `staff_busy_slots` | `043_create_staff_busy_slots.sql` | Weekly busy hours outside the timetable (free by default); PK `(staff_code, day_of_week, start_hour)` |
 | `duty_requests` | `044_create_duty_requests.sql` | A lecturer's request for support staff, can repeat weekly; PK is a UUID |

@@ -676,8 +676,39 @@
 .wm-cand-btn.is-remove { background: none; border-color: transparent; color: #64748b; }
 .wm-cand-btn.is-remove:hover { background: #fef2f2; border-color: #fecaca; color: #dc2626; }
 
-/* ---- Rebalance drawer (.side-drawer) — a list of rows, so no body gap ---- */
+/* ---- Target headcount editor, in the assign drawer (Coordinator only) ---- */
+.wm-drawer-target {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 10px 20px;
+    border-bottom: 1px solid #eef1f6;
+    font-size: 12.5px;
+    color: #475569;
+}
+.wm-drawer-target label { font-weight: 600; }
+.wm-drawer-target input {
+    width: 64px;
+    padding: 5px 8px;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    font-family: inherit;
+    font-size: 12.5px;
+}
+.wm-target-default { color: #94a3b8; font-size: 11.5px; }
+
+/* ---- Suggestion drawer (.side-drawer): "Fill gaps" then "Even out" ---- */
 #wmBalanceBody { gap: 0; }
+.wm-balance-section {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: #64748b;
+    padding: 16px 4px 4px;
+}
+.wm-balance-note { font-size: 12px; color: #b45309; padding: 6px 4px 10px; }
 .wm-balance-intro { font-size: 12.5px; color: #6b7c96; padding: 4px 4px 14px; }
 .wm-balance-row {
     display: flex;
@@ -687,7 +718,7 @@
     border-top: 1px solid #eef1f6;
 }
 .wm-balance-course { flex: 1; display: flex; flex-direction: column; gap: 3px; }
-.wm-balance-eng { font-size: 10.5px; color: #94a3b8; }
+.wm-balance-type { font-size: 10.5px; color: #94a3b8; }
 .wm-balance-move {
     display: flex;
     align-items: center;

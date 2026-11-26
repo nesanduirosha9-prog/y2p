@@ -108,7 +108,9 @@ class WorkloadController extends Controller
                 'staff'       => $roster,
                 // [] = no duties yet; Phase 3 passes this week's duties.
                 'load'        => CourseWorkloadModel::staffLoad($roster, $courses, []),
-                'engagements' => CourseWorkloadModel::ENGAGEMENTS,
+                'sessionTypes'  => CourseWorkloadModel::SESSION_TYPES,
+                // So the page can say "Reset to default (4)".
+                'defaultTarget' => CourseWorkloadModel::DEFAULT_TARGET,
                 'canEdit'     => $isCoordinator,
                 // Dates edits made this session in the History tab.
                 'today'       => WorkloadPrototypeData::week()['from'],

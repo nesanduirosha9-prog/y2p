@@ -1,5 +1,5 @@
 -- 045_allocation_log.sql — History tab demo data. Three groups of rows:
---   1. every current allocation (engagement_staff, seed 041), logged as
+--   1. every current allocation (course_support_staff, seed 041), logged as
 --      'allocated' at the start of the semester;
 --   2. one row per person on this week's seeded duties (seed 044), so that
 --      every current duty assignment has its log row, as the real code will
@@ -21,22 +21,23 @@
 -- anything deletes from allocation_log; the application only inserts.
 DELETE FROM allocation_log;
 
--- 1. Semester-start allocations.
+-- 1. Semester-start allocations. The title is the course's session type,
+--    found the same way the matrix finds it (CourseWorkloadModel::courses()):
+--    Practical, else Lab, else Tutorial, from its timetable sessions; Lecture
+--    if it has none of those.
 INSERT INTO allocation_log (id, kind, event_date, staff_code, how, note,
-                            course_code, course_name, lecturer_code, lecturer_name, title, engagement_id, actor_code)
-SELECT UUID(), 'course', '2026-08-24', es.staff_code, 'allocated', 'semester start',
+                            course_code, course_name, lecturer_code, lecturer_name, title, actor_code)
+SELECT UUID(), 'course', '2026-08-24', ss.staff_code, 'allocated', 'semester start',
        c.code, c.title, l.code, l.name,
-       CASE e.engagement_type
-           WHEN 'practical'            THEN 'Practicals'
-           WHEN 'tutorial'             THEN 'Tutorials'
-           WHEN 'assignment_marking'   THEN 'Assignment Marking'
-           WHEN 'coordination_lecture' THEN 'Coordination (Lecture)'
-           ELSE 'Coordination (Projects)'
+       CASE
+           WHEN EXISTS (SELECT 1 FROM timetable_sessions t WHERE t.course_code = c.code AND t.semester = c.semester AND t.session_type = 'practical') THEN 'Practical'
+           WHEN EXISTS (SELECT 1 FROM timetable_sessions t WHERE t.course_code = c.code AND t.semester = c.semester AND t.session_type = 'lab')       THEN 'Lab'
+           WHEN EXISTS (SELECT 1 FROM timetable_sessions t WHERE t.course_code = c.code AND t.semester = c.semester AND t.session_type = 'tutorial')  THEN 'Tutorial'
+           ELSE 'Lecture'
        END,
-       e.id, 'MKA'
-FROM engagement_staff es
-JOIN course_engagements e ON e.id = es.engagement_id
-JOIN courses c ON c.code = e.course_code
+       'MKA'
+FROM course_support_staff ss
+JOIN courses c ON c.code = ss.course_code
 LEFT JOIN staff l ON l.code = (SELECT MIN(cs.staff_code) FROM course_staff cs
                                WHERE cs.course_code = c.code AND cs.assignment_role = 'lecturer');
 

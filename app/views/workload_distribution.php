@@ -5,7 +5,8 @@
 //
 // Two jobs on one page, as tabs:
 //   Courses     the semester allocation — who supports which course, for which
-//               engagement type. Both positions; only the Coordinator edits.
+//               session type (one row per course on the timetable). Both
+//               positions; only the Coordinator edits.
 //   This week   dated duties needing cover            (spreadsheet Main sheet)
 //   Requests    the queue lecturers file into         (Request sheet)
 //   Who's free  the availability every duty is checked against (Mon–Fri sheets)
@@ -100,10 +101,10 @@ $panel = fn(string ...$t) => in_array($tab, $t, true) ? '' : 'hidden';
                     </div>
 
                     <div class="wm-filter-group">
-                        <label class="wm-filter-label" for="wmEngagement">Engagement</label>
-                        <select class="wm-select" id="wmEngagement">
+                        <label class="wm-filter-label" for="wmSessionType">Session type</label>
+                        <select class="wm-select" id="wmSessionType">
                             <option value="all">All types</option>
-                            <?php foreach (CourseWorkloadModel::ENGAGEMENTS as $key => $label): ?>
+                            <?php foreach (CourseWorkloadModel::SESSION_TYPES as $key => $label): ?>
                                 <option value="<?= htmlspecialchars($key) ?>"><?= htmlspecialchars($label) ?></option>
                             <?php endforeach; ?>
                         </select>
@@ -127,8 +128,8 @@ $panel = fn(string ...$t) => in_array($tab, $t, true) ? '' : 'hidden';
                     </button>
 
                     <?php if ($canEdit): ?>
-                        <button type="button" class="btn-primary wm-balance-btn" id="wmBalanceBtn" title="Suggest moves that even out the load">
-                            Suggest Rebalance
+                        <button type="button" class="btn-primary wm-balance-btn" id="wmBalanceBtn" title="Suggest who could fill every course to its target, then even out the load">
+                            Suggest allocation
                         </button>
                     <?php endif; ?>
                 </div>
@@ -159,6 +160,8 @@ $panel = fn(string ...$t) => in_array($tab, $t, true) ? '' : 'hidden';
                     </div>
                     <button type="button" class="wm-drawer-close" data-drawer-close aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
                 </div>
+                <!-- Target headcount editor (Coordinator only; filled by workload_matrix.js) -->
+                <div class="wm-drawer-target" id="wmDrawerTarget" hidden></div>
                 <div class="wm-drawer-search">
                     <div class="search-box">
                         <i class="fa-solid fa-magnifying-glass"></i>
@@ -196,19 +199,20 @@ $panel = fn(string ...$t) => in_array($tab, $t, true) ? '' : 'hidden';
                 <div class="wm-drawer-body" id="wmLoadBody"></div>
             </aside>
 
-            <!-- Rebalance suggestions (side drawer — components.css) -->
+            <!-- Allocation suggestions: fill gaps, then even out (side drawer — components.css) -->
             <div class="side-drawer-overlay" id="wmBalanceModal" hidden>
                 <div class="side-drawer" role="dialog" aria-modal="true" aria-labelledby="wmBalanceTitle">
                     <div class="side-drawer-header">
                         <div>
-                            <h3 class="side-drawer-title" id="wmBalanceTitle">Suggested rebalance</h3>
-                            <p class="side-drawer-subtitle">Moves that even out the weekly load</p>
+                            <h3 class="side-drawer-title" id="wmBalanceTitle">Suggested allocation</h3>
+                            <p class="side-drawer-subtitle">Fill every course to its target, then even out the weekly load</p>
                         </div>
                         <button type="button" class="side-drawer-close" id="wmBalanceClose" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
                     </div>
                     <div class="side-drawer-body" id="wmBalanceBody"></div>
                     <div class="side-drawer-footer">
                         <button type="button" class="btn-drawer-cancel" id="wmBalanceDismiss">Close</button>
+                        <button type="button" class="btn-drawer-submit" id="wmBalanceApplyAll" hidden>Apply all</button>
                     </div>
                 </div>
             </div>

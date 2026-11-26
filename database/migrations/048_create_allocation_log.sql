@@ -1,28 +1,28 @@
 -- 048_create_allocation_log.sql
 -- Every allocation event, append-only: the History tab of the Workload page.
--- One row per person per event: "MAB was allocated to CS2201 Practicals",
+-- One row per person per event: "MAB was allocated to CS2201 (Lab)",
 -- "TSS was auto-allocated to the Data Structures Lab Test on 3 Dec",
 -- "MKO was removed (on leave), covered by MAT".
 --
 -- Append-only: the application only ever INSERTs here, never UPDATEs or
 -- DELETEs (the only DELETE is in the demo seed, to make it re-runnable). The
--- current-state tables (engagement_staff, duty_assignments) are free to
+-- current-state tables (course_support_staff, duty_assignments) are free to
 -- delete rows because the event that changed them is written here in the
 -- same transaction.
 --
 -- Snapshots instead of joins: course name, lecturer code and name, title and
 -- hours are COPIED into each row, and there is deliberately NO foreign key to
--- courses, duties or course_engagements (duty_id and engagement_id are plain
--- columns, kept only for the integrity check that every current assignment
--- has a log row). So History still reads correctly after a course, a duty or
--- an engagement is deleted, renamed or retimed. staff_code does have an FK,
+-- courses or duties (duty_id is a plain column, kept only for the integrity
+-- check that every current duty assignment has a log row). So History still
+-- reads correctly after a course or a duty is deleted, renamed or retimed,
+-- or the officer changes a course's sessions. staff_code does have an FK,
 -- because a member with history is never deleted, only deactivated.
 --
 -- What the columns mean for each kind:
 --   kind = 'course'  a matrix change.  how = allocated (semester start)
---                    | added | removed.  title = the engagement label
---                    ("Practicals"), event_date = the day it happened,
---                    engagement_id set, start_hour/duration_hours NULL.
+--                    | added | removed.  title = the course's session type
+--                    at that moment ("Lab"), event_date = the day it
+--                    happened, start_hour/duration_hours NULL.
 --   kind = 'duty'    a duty change.    how = auto | requested | manual |
 --                    cover | replacement | removed (the duty_assignments.how
 --                    values, plus removed). title = the duty title,
@@ -66,7 +66,6 @@ CREATE TABLE allocation_log (
     start_hour     TINYINT      NULL,
     duration_hours TINYINT      NULL,
     duty_id        CHAR(36)     NULL,
-    engagement_id  CHAR(36)     NULL,
     actor_code     VARCHAR(12)  NULL,
     INDEX idx_alog_date (event_date),
     INDEX idx_alog_staff (staff_code),
