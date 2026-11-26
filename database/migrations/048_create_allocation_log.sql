@@ -1,0 +1,68 @@
+-- 048_create_allocation_log.sql
+-- Every allocation event, append-only: the History tab of the Workload page.
+-- One row per person per event: "MAB was allocated to CS2201 Practicals",
+-- "TSS was auto-allocated to the Data Structures Lab Test on 3 Dec",
+-- "MKO was removed (on leave), covered by MAT".
+--
+-- Append-only: the application only ever INSERTs here, never UPDATEs or
+-- DELETEs (the only DELETE is in the demo seed, to make it re-runnable). The
+-- current-state tables (engagement_staff, duty_assignments) are free to
+-- delete rows because the event that changed them is written here in the
+-- same transaction.
+--
+-- Snapshots instead of joins: course name, lecturer code and name, title and
+-- hours are COPIED into each row, and there is deliberately NO foreign key to
+-- courses, duties or course_engagements (duty_id and engagement_id are plain
+-- columns, kept only for the integrity check that every current assignment
+-- has a log row). So History still reads correctly after a course, a duty or
+-- an engagement is deleted, renamed or retimed. staff_code does have an FK,
+-- because a member with history is never deleted, only deactivated.
+--
+-- What the columns mean for each kind:
+--   kind = 'course'  a matrix change.  how = allocated (semester start)
+--                    | added | removed.  title = the engagement label
+--                    ("Practicals"), event_date = the day it happened,
+--                    engagement_id set, start_hour/duration_hours NULL.
+--   kind = 'duty'    a duty change.    how = auto | requested | manual |
+--                    cover | replacement | removed (the duty_assignments.how
+--                    values, plus removed). title = the duty title,
+--                    event_date = the DUTY's date (so History groups it by
+--                    the week it happens in), duty_id and hours set.
+-- `note` is the human reason ("covering MAB (Sick leave)", "account
+-- deactivated"). `occurred_at` is when the row was written; `actor_code` is
+-- who did it (NULL for a system action).
+--
+-- This is the workload domain's own history. It is not the department-wide
+-- activity log (Part 3's audit_log / AuditService, which records who did what
+-- across the whole system); the write endpoints call that too once it exists.
+--
+-- Keyed by a UUID: two events can be identical in every column.
+-- idx_alog_date serves the History week/month filters, idx_alog_staff the
+-- "group by staff member" view and My Workload's history.
+--
+-- On delete:
+--   staff gone -> CASCADE (in practice members with history are deactivated)
+--   actor gone -> keep the event, forget who did it (SET NULL)
+CREATE TABLE allocation_log (
+    id             CHAR(36)     NOT NULL PRIMARY KEY,
+    occurred_at    TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    kind           ENUM('duty','course') NOT NULL,
+    event_date     DATE         NOT NULL,
+    staff_code     VARCHAR(12)  NOT NULL,
+    how            ENUM('allocated','added','removed','auto','requested','manual','cover','replacement') NOT NULL,
+    note           VARCHAR(255) NULL,
+    course_code    VARCHAR(20)  NOT NULL,
+    course_name    VARCHAR(150) NOT NULL,
+    lecturer_code  VARCHAR(12)  NULL,
+    lecturer_name  VARCHAR(120) NULL,
+    title          VARCHAR(150) NOT NULL,
+    start_hour     TINYINT      NULL,
+    duration_hours TINYINT      NULL,
+    duty_id        CHAR(36)     NULL,
+    engagement_id  CHAR(36)     NULL,
+    actor_code     VARCHAR(12)  NULL,
+    INDEX idx_alog_date (event_date),
+    INDEX idx_alog_staff (staff_code),
+    CONSTRAINT fk_alog_staff FOREIGN KEY (staff_code) REFERENCES staff(code) ON DELETE CASCADE,
+    CONSTRAINT fk_alog_actor FOREIGN KEY (actor_code) REFERENCES staff(code) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

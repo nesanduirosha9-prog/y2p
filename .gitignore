@@ -13,3 +13,6 @@
 *.swp
 
 /docs/CODEBASE_RECONSTRUCTION_GUIDE/
+
+# Local AI agent knowledge base
+/.agent/

@@ -90,6 +90,15 @@ header comment for the reasoning behind its specific key.
 | `messages` | `013_create_messages.sql` | PK is a UUID |
 | `reschedule_requests` | `014_create_reschedule_requests.sql` | PK is a UUID |
 | `support_requests` | `015_create_support_requests.sql` | PK is a UUID |
+| `course_engagements` | `040_create_course_engagements.sql` | Workload matrix rows: one per course × engagement type, with hours/week and target headcount; PK is a UUID |
+| `engagement_staff` | `041_create_engagement_staff.sql` | Who is allocated to each engagement; PK `(engagement_id, staff_code)` |
+| `allocation_pauses` | `042_create_allocation_pauses.sql` | A row = the member is temporarily paused from new allocations; PK `staff_code` |
+| `staff_busy_slots` | `043_create_staff_busy_slots.sql` | Weekly busy hours outside the timetable (free by default); PK `(staff_code, day_of_week, start_hour)` |
+| `duty_requests` | `044_create_duty_requests.sql` | A lecturer's request for support staff, can repeat weekly; PK is a UUID |
+| `duty_request_staff` | `045_create_duty_request_staff.sql` | Instructors named on a duty request; PK `(request_id, staff_code)` |
+| `duties` | `046_create_duties.sql` | One dated duty on the weekly board (one per week of an approved request); PK is a UUID |
+| `duty_assignments` | `047_create_duty_assignments.sql` | Who is on each duty and how (auto / requested / manual / cover / replacement); PK `(duty_id, staff_code)` |
+| `allocation_log` | `048_create_allocation_log.sql` | Append-only Workload history with snapshot names (no FK to courses/duties); PK is a UUID |
 
 Every Timetable Officer screen reads from these tables — there is no
 hardcoded sample data in those controllers. The screens render fine against
