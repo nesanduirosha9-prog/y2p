@@ -18,8 +18,9 @@
 --     or deleting it) never affects the other weeks.
 --
 -- Times follow the same rule as duty_requests: whole hours, starting 8:00 or
--- later and ending by 16:00 (chk_duty_hours). "No weekends" is checked in
--- PHP: on MariaDB 10.4 the CHECKs here are kept to plain column comparisons.
+-- later, ending by 17:00, and not through the 12-1 PM lunch break
+-- (chk_duty_hours). "No weekends" is checked in PHP: on MariaDB 10.4 the
+-- CHECKs here are kept to plain column comparisons.
 -- chk_duty_week keeps week_no inside 1..weeks.
 -- idx_duties_date serves the board, which always reads one week of dates.
 --
@@ -50,6 +51,7 @@ CREATE TABLE duties (
     CONSTRAINT fk_duty_course    FOREIGN KEY (course_code)    REFERENCES courses(code)     ON DELETE CASCADE,
     CONSTRAINT fk_duty_room      FOREIGN KEY (room_code)      REFERENCES rooms(code)       ON DELETE SET NULL,
     CONSTRAINT fk_duty_creator   FOREIGN KEY (created_by)     REFERENCES staff(code)       ON DELETE SET NULL,
-    CONSTRAINT chk_duty_hours    CHECK (start_hour >= 8 AND duration_hours >= 1 AND start_hour + duration_hours <= 16),
+    CONSTRAINT chk_duty_hours    CHECK (start_hour >= 8 AND duration_hours >= 1 AND start_hour + duration_hours <= 17
+                                        AND (start_hour + duration_hours <= 12 OR start_hour >= 13)),
     CONSTRAINT chk_duty_week     CHECK (week_no BETWEEN 1 AND weeks)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

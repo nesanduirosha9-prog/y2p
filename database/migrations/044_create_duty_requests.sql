@@ -13,10 +13,12 @@
 -- lecturer named. Named people are rows in duty_request_staff (045), because
 -- one request can name several.
 --
--- Times are whole hours on the 24-hour clock, the same as timetable_sessions:
--- start_hour 8..15 and duration_hours >= 1, ending by 16:00 at the latest
--- (chk_dreq_hours). "Not on a weekend" and "not after the semester ends" need
--- the calendar, so PHP checks them, not a CHECK constraint.
+-- Times are whole hours on the 24-hour clock, the same as timetable_sessions,
+-- and follow the same teaching day (DutyModel): start at 8:00 or later, end by
+-- 17:00, and never run through the 12-1 PM lunch break, so a request either
+-- ends by 12:00 or starts at 13:00 or later (chk_dreq_hours). "Not on a
+-- weekend" and "not after the semester ends" need the calendar, so PHP
+-- checks them, not a CHECK constraint.
 --
 -- `status`:
 --   pending    waiting for the Coordinator (the only state the Requests tab lists)
@@ -58,5 +60,6 @@ CREATE TABLE duty_requests (
     CONSTRAINT fk_dreq_decider    FOREIGN KEY (decided_by)     REFERENCES staff(code)   ON DELETE SET NULL,
     CONSTRAINT chk_dreq_weeks     CHECK (weeks BETWEEN 1 AND 15),
     CONSTRAINT chk_dreq_headcount CHECK (headcount BETWEEN 1 AND 20),
-    CONSTRAINT chk_dreq_hours     CHECK (start_hour >= 8 AND duration_hours >= 1 AND start_hour + duration_hours <= 16)
+    CONSTRAINT chk_dreq_hours     CHECK (start_hour >= 8 AND duration_hours >= 1 AND start_hour + duration_hours <= 17
+                                         AND (start_hour + duration_hours <= 12 OR start_hour >= 13))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

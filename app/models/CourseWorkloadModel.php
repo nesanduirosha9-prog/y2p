@@ -255,7 +255,8 @@ class CourseWorkloadModel
      * hours from those courses, and how many duties they have this week.
      *   ['code', 'name', 'active', 'paused', 'courses' => 2, 'hours' => 5.0, 'duties' => 1]
      *
-     * $weekDuties is [] until Phase 3; each duty needs an 'assigned' list.
+     * $weekDuties is DutyModel::between() for this week; each duty needs an
+     * 'assigned' list.
      * People not in $roster (for example a senior on a course) are ignored.
      */
     public static function staffLoad(array $roster, array $courses, array $weekDuties): array
@@ -458,7 +459,8 @@ class CourseWorkloadModel
     }
 
     /**
-     * Takes a member off every course, logging 'account deactivated' for each.
+     * Takes a member off every course and every duty from today on, logging
+     * 'account deactivated' for each.
      * For StaffModel::deactivate(): it runs INSIDE that method's transaction
      * (hence the $pdo parameter and no transaction of its own), so the
      * deactivation and the release succeed or fail together.
@@ -471,6 +473,9 @@ class CourseWorkloadModel
             $snap = $this->courseSnapshot($pdo, $course);
             $this->doUnassign($pdo, $snap, $staff, $actor, 'account deactivated');
         }
+
+        // And every duty from today on (Phase 3). Past duties keep them.
+        (new DutyModel())->releaseFuture($pdo, $staff, $actor);
     }
 
     // ------------------------------------------------------------------

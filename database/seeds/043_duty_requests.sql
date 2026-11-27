@@ -12,6 +12,10 @@
 -- 042 has MAB in a meeting Tue 10-11: named staff go on anyway and the board
 -- shows the problem.
 --
+-- Times follow the teaching day (DutyModel): nothing starts before 8 AM and
+-- no request runs through the 12-1 PM lunch break. The CS4401 vivas are a
+-- morning panel, 8-12.
+--
 -- Re-runnable: deleting the requests also removes their named staff
 -- (duty_request_staff CASCADE); any duty created from them keeps existing
 -- with request_id set to NULL.
@@ -25,7 +29,7 @@ INSERT INTO duty_requests
     (@r1, 'PRM', 'CS2201', 'Data Structures Lab Test',             'LAB-A',  @mon + INTERVAL 8 DAY,  1, 10, 2, 3, NULL),
     (@r2, 'DKA', 'IS2201', 'Systems Analysis In-class Assessment', 'LT-201', @mon + INTERVAL 9 DAY,  3, 13, 2, 2, NULL),
     (@r3, 'DEP', 'CS2203', 'OS Practical Evaluation',              'LAB-B',  @mon + INTERVAL 10 DAY, 1, 8,  2, 3, 'Two lab groups in parallel'),
-    (@r4, 'DSC', 'CS4401', 'Final Year Project Progress Vivas',    'LT-401', @mon + INTERVAL 11 DAY, 2, 8,  7, 4, 'All-day panel');
+    (@r4, 'DSC', 'CS4401', 'Final Year Project Progress Vivas',    'LT-401', @mon + INTERVAL 11 DAY, 2, 8,  4, 4, 'Morning panel');
 
 INSERT INTO duty_request_staff (request_id, staff_code) VALUES
     (@r1, 'MAB'), (@r1, 'TSS'),

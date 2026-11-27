@@ -48,6 +48,7 @@ use app\controllers\instructor\RequestsController;
 use app\controllers\coordinator\StaffController;
 use app\controllers\coordinator\LeaveRequestsController;
 use app\controllers\coordinator\AllocationsController;
+use app\controllers\coordinator\DutiesController;
 
 use app\controllers\in_charge\AccountsController;
 
@@ -281,6 +282,29 @@ $router->post('/workload/staff/{code}/pause', function (Request $request, Respon
 });
 $router->delete('/workload/staff/{code}/pause', function (Request $request, Response $response, array $params) {
     return (new AllocationsController())->unpause($request, $response, $params);
+});
+// Duty board writes (Coordinator only, JSON). The literal allocate-week path
+// has 3 segments and every {id} path has 4, so they can't shadow each other:
+//   POST /workload/duties/allocate-week (3)
+//   POST /workload/duties/{id}/fill|staff|cover|replace (4, literal last segment)
+//   DELETE /workload/duties/{id}/staff/{code} (5)
+$router->post('/workload/duties/allocate-week', function (Request $request, Response $response) {
+    return (new DutiesController())->allocateWeek($request, $response);
+});
+$router->post('/workload/duties/{id}/fill', function (Request $request, Response $response, array $params) {
+    return (new DutiesController())->fill($request, $response, $params);
+});
+$router->post('/workload/duties/{id}/staff', function (Request $request, Response $response, array $params) {
+    return (new DutiesController())->addStaff($request, $response, $params);
+});
+$router->delete('/workload/duties/{id}/staff/{code}', function (Request $request, Response $response, array $params) {
+    return (new DutiesController())->removeStaff($request, $response, $params);
+});
+$router->post('/workload/duties/{id}/cover', function (Request $request, Response $response, array $params) {
+    return (new DutiesController())->cover($request, $response, $params);
+});
+$router->post('/workload/duties/{id}/replace', function (Request $request, Response $response, array $params) {
+    return (new DutiesController())->replace($request, $response, $params);
 });
 
 // --- Evaluations -----------------------------------------------------------

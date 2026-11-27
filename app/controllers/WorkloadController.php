@@ -5,7 +5,9 @@ namespace app\controllers;
 use app\core\Controller;
 use app\core\Request;
 use app\core\WorkloadPrototypeData;
+use app\models\AvailabilityModel;
 use app\models\CourseWorkloadModel;
+use app\models\DutyModel;
 
 // WorkloadController: the department-wide workload screens.
 //
@@ -27,9 +29,11 @@ use app\models\CourseWorkloadModel;
 //                           Both positions; read-only.
 //
 // Data: the Courses matrix reads the database through CourseWorkloadModel
-// (Part 1, Phase 1). The scheduler tabs and History still read
-// WorkloadPrototypeData until Phases 2–5 replace them, so for now they show
-// the fixture's staff (TSR, BMC, …) while the matrix shows the real ones.
+// (Part 1, Phase 1). The scheduler's people, free slots and leave come from
+// the database too (Phase 2: CourseWorkloadModel::roster(), AvailabilityModel,
+// DutyModel's time rules), and so do the duties (Phase 3: DutyModel::
+// between()). Still fixture: the Requests tab's requests (Phase 4) and
+// History's earlier weeks (Phase 5).
 //
 // Note this is NOT instructor/WorkloadController, which is the personal
 // "My Workload" page at /workload — a different screen for a different reader.
@@ -88,6 +92,11 @@ class WorkloadController extends Controller
         $roster  = $model->roster();
         $courses = $model->courses(CourseWorkloadModel::semesterNumber());
 
+        // This week's duties, from the database. Loaded once: they count
+        // towards everyone's load, and History shows them as this week's rows.
+        $week       = WorkloadPrototypeData::week();
+        $weekDuties = (new DutyModel())->between($week['from'], $week['to']);
+
         return $this->render('workload_distribution', [
             'title' => $copy['title'],
             'css_file' => ['/css/directory.css', '/css/workload_matrix.css', '/css/scheduler.css', '/css/workload_history.css'],
@@ -106,8 +115,8 @@ class WorkloadController extends Controller
             'matrixData' => [
                 'courses'     => $courses,
                 'staff'       => $roster,
-                // [] = no duties yet; Phase 3 passes this week's duties.
-                'load'        => CourseWorkloadModel::staffLoad($roster, $courses, []),
+                // Course hours plus this week's duty count, per person.
+                'load'        => CourseWorkloadModel::staffLoad($roster, $courses, $weekDuties),
                 'sessionTypes'  => CourseWorkloadModel::SESSION_TYPES,
                 // So the page can say "Reset to default (4)".
                 'defaultTarget' => CourseWorkloadModel::DEFAULT_TARGET,
@@ -115,16 +124,22 @@ class WorkloadController extends Controller
                 // Dates edits made this session in the History tab.
                 'today'       => WorkloadPrototypeData::week()['from'],
             ],
-            'schedulerData' => $isCoordinator ? $this->schedulerData() : null,
+            'schedulerData' => $isCoordinator ? $this->schedulerData($roster, $courses, $weekDuties) : null,
             // Everything before this week, plus this week's duties as they
             // ship. On the Coordinator's page js/scheduler.js then replaces
             // the latter live, and js/workload_matrix.js adds course edits.
             'historyData' => [
+                // Earlier weeks: still the fixture until Phase 5 reads
+                // allocation_log.
                 'records'  => WorkloadPrototypeData::allocationHistory(),
-                'duties'   => WorkloadPrototypeData::duties(),
-                'week'     => WorkloadPrototypeData::week(),
+                // This week: the real duties.
+                'duties'   => $weekDuties,
+                'week'     => $week,
                 'calendar' => WorkloadPrototypeData::calendar(),
-                'staff'    => WorkloadPrototypeData::staff(),
+                // Only used to show names. Real staff for this week's rows,
+                // plus the fixture's people for the fixture records above,
+                // until Phase 5 (then: $roster alone).
+                'staff'    => array_merge($roster, WorkloadPrototypeData::staff()),
             ],
         ]);
     }
@@ -132,19 +147,40 @@ class WorkloadController extends Controller
     // js/scheduler.js runs the real allocation rules from CurrentViews/script.js
     // against this payload, so the algorithm is written and testable before the
     // backend exists — the port becomes a translation, not a design exercise.
-    private function schedulerData(): array
+    //
+    // $roster, $courses and $weekDuties are the ones distribution() already
+    // loaded, passed in so each is queried once per page.
+    private function schedulerData(array $roster, array $courses, array $weekDuties): array
     {
+        $week = WorkloadPrototypeData::week();
+
+        // Leave is needed from this Monday to the end of the semester: the
+        // Requests tab checks weekly requests that run weeks ahead. The last
+        // teaching day is the Friday of the final week: start + weeks*7 - 3.
+        $sem    = WorkloadPrototypeData::currentSemester();
+        $semEnd = (new \DateTimeImmutable($sem['start']))
+            ->modify('+' . ($sem['weeks'] * 7 - 3) . ' days')
+            ->format('Y-m-d');
+        // max(): if today is past the semester, still cover this week.
+        $until = max($semEnd, $week['to']);
+
         return [
-            'week'         => WorkloadPrototypeData::week(),
-            'requests'     => WorkloadPrototypeData::requests(),
-            'duties'       => WorkloadPrototypeData::duties(),
-            'staff'        => WorkloadPrototypeData::staff(),
-            'load'         => WorkloadPrototypeData::staffLoad(),
-            'availability' => WorkloadPrototypeData::availability(),
-            'leave'        => WorkloadPrototypeData::leave(),
-            'slots'        => WorkloadPrototypeData::SLOTS,
-            'slotHours'    => WorkloadPrototypeData::SLOT_HOURS,
-            'weekdays'     => WorkloadPrototypeData::WEEKDAYS,
+            'week'         => $week,
+            'requests'     => WorkloadPrototypeData::requests(),   // Phase 4
+            // This week AND later weeks: the board shows this week only, but
+            // later duties still block those dates in the Requests preview.
+            'duties'       => (new DutyModel())->between($week['from'], $until),
+            'staff'        => $roster,
+            // Course hours plus this week's duty count (the allocator's
+            // "fewest duties this week" rule reads the duties themselves).
+            'load'         => CourseWorkloadModel::staffLoad($roster, $courses, $weekDuties),
+            'availability' => (new AvailabilityModel())->grid($roster, CourseWorkloadModel::semesterNumber()),
+            'leave'        => (new AvailabilityModel())->leaveBetween($week['from'], $until),
+            'slots'        => DutyModel::SLOTS,
+            'slotHours'    => DutyModel::SLOT_HOURS,
+            'weekdays'     => DutyModel::WEEKDAYS,
+            // Duties dated before this are past: read-only on the board.
+            'today'        => date('Y-m-d'),
         ];
     }
 }

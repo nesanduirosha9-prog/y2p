@@ -1,0 +1,308 @@
+<?php
+
+namespace app\services;
+
+use app\models\AvailabilityModel;
+use app\models\CourseWorkloadModel;
+use app\models\DutyModel;
+
+// DutyAllocator: who can take a duty, and who should. The server-side copy of
+// the rules in js/scheduler.js (reasonsAgainst(), evaluate(), dutyProblems(),
+// usableCover()), which themselves port assignLowestWorkloadForWeek() from the
+// department's spreadsheet script. Same rules, same order, same messages, so
+// what the page previews is what the server does.
+//
+// For one duty:
+//   1. the date must be a weekday (Monday to Friday)
+//   2. keep only staff free in EVERY slot of the duty   (AvailabilityModel)
+//   3. drop anyone on leave that date                   (leave)
+//   4. drop anyone inactive or temporarily paused       (roster)
+//   5. drop anyone already on another duty that date at an overlapping slot
+//   6. sort by fewest duties that week, then fewest course hours, then code
+//   7. take the first (headcount - already assigned)
+// Plus: someone on a duty who is on leave can be swapped for the cover they
+// named on their leave, if the cover passes the same checks.
+//
+// A PURE RULES CLASS: load() reads everything once, and after that no method
+// runs SQL. The class keeps its own copy of the duties; the controller calls
+// apply() / remove() after each database write, so a run of picks in one
+// request (Auto-allocate week) sees its own earlier picks. That is what keeps
+// the spread even: once MEM is picked for Monday, MEM has 1 duty that week
+// and Tuesday's duty prefers someone with 0.
+class DutyAllocator
+{
+    private array $staff = [];        // code => ['code', 'name', 'active', 'paused']
+    private array $availability;      // code => ['mon' => ['8-9', …], …]  free slots
+    private array $leave;             // AvailabilityModel::leaveBetween() rows
+    private array $duties = [];       // id => duty (DutyModel shape)
+    private array $hours = [];        // code => weekly course hours
+
+    public function __construct(array $roster, array $availability, array $leave, array $duties, array $load)
+    {
+        foreach ($roster as $s) {
+            $this->staff[$s['code']] = $s;
+        }
+        foreach ($duties as $d) {
+            $this->duties[$d['id']] = $d;
+        }
+        foreach ($load as $l) {
+            $this->hours[$l['code']] = (float) $l['hours'];
+        }
+        $this->availability = $availability;
+        $this->leave = $leave;
+    }
+
+    /**
+     * Everything needed to decide for duties dated $from..$to. It loads the
+     * WHOLE weeks those dates fall in (Monday to Friday), because "fewest
+     * duties that week" and "already booked that day" look at the other
+     * duties of the week.
+     */
+    public static function load(string $from, string $to): self
+    {
+        $sem      = CourseWorkloadModel::semesterNumber();
+        $workload = new CourseWorkloadModel();
+        $roster   = $workload->roster();
+        $courses  = $workload->courses($sem);
+
+        $monday = self::weekOf($from);
+        $friday = (new \DateTimeImmutable(self::weekOf($to)))->modify('+4 days')->format('Y-m-d');
+
+        $availability = new AvailabilityModel();
+
+        return new self(
+            $roster,
+            $availability->grid($roster, $sem),
+            $availability->leaveBetween($monday, $friday),
+            (new DutyModel())->between($monday, $friday),
+            // Course hours only: the fairness rule counts duties itself.
+            CourseWorkloadModel::staffLoad($roster, $courses, [])
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // Date helpers (scheduler.js weekdayKey() / weekOf())
+    // ------------------------------------------------------------------
+
+    /** 'mon' … 'fri' for a 'YYYY-MM-DD' date, or null for a weekend. */
+    public static function weekdayKey(string $iso): ?string
+    {
+        $key = strtolower((new \DateTimeImmutable($iso))->format('D'));   // 'Mon' -> 'mon'
+        return isset(DutyModel::WEEKDAYS[$key]) ? $key : null;
+    }
+
+    /** The Monday of the week $iso falls in. */
+    public static function weekOf(string $iso): string
+    {
+        $day = new \DateTimeImmutable($iso);
+        // format('N'): 1 = Monday … 7 = Sunday.
+        return $day->modify('-' . ((int) $day->format('N') - 1) . ' days')->format('Y-m-d');
+    }
+
+    // ------------------------------------------------------------------
+    // The checks, one per rule (scheduler.js names)
+    // ------------------------------------------------------------------
+
+    /** The leave entry covering $code on $iso, or null. */
+    private function leaveOn(string $code, string $iso): ?array
+    {
+        foreach ($this->leave as $l) {
+            if ($l['code'] === $code && $iso >= $l['from'] && $iso <= $l['to']) {
+                return $l;
+            }
+        }
+        return null;
+    }
+
+    /** Is $code on leave on $iso? */
+    public function onLeave(string $code, string $iso): bool
+    {
+        return $this->leaveOn($code, $iso) !== null;
+    }
+
+    /** 'Sick leave' / 'Other leave', or '' if not on leave. */
+    public function leaveReason(string $code, string $iso): string
+    {
+        $l = $this->leaveOn($code, $iso);
+        return $l ? $l['reason'] . ' leave' : '';
+    }
+
+    /** Is $code free in every one of $slots on weekday $day? */
+    public function freeForAll(string $code, string $day, array $slots): bool
+    {
+        $free = $this->availability[$code][$day] ?? null;
+        if ($free === null) {
+            return false;   // not on the grid at all: never free
+        }
+        foreach ($slots as $slot) {
+            if (!in_array($slot, $free, true)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Is $code already on ANOTHER duty on $iso whose slots overlap $slots?
+     * $exceptId is the duty being checked, so it never clashes with itself.
+     */
+    public function clashesOn(string $code, string $iso, array $slots, string $exceptId): bool
+    {
+        foreach ($this->duties as $d) {
+            if ($d['id'] !== $exceptId
+                && $d['date'] === $iso
+                && in_array($code, $d['assigned'], true)
+                && array_intersect($d['slots'], $slots)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** How many duties $code has in the week $iso falls in. */
+    public function dutyCount(string $code, string $iso): int
+    {
+        $week = self::weekOf($iso);
+        $n = 0;
+        foreach ($this->duties as $d) {
+            if (in_array($code, $d['assigned'], true) && self::weekOf($d['date']) === $week) {
+                $n++;
+            }
+        }
+        return $n;
+    }
+
+    /** The cover $code named on their leave for $iso, or null. */
+    public function coverFor(string $code, string $iso): ?string
+    {
+        $l = $this->leaveOn($code, $iso);
+        return $l['cover'][$iso] ?? null;
+    }
+
+    /** The cover for $code on $duty, but only if they can actually take it. */
+    public function usableCover(string $code, array $duty): ?string
+    {
+        $cover = $this->coverFor($code, $duty['date']);
+        if ($cover === null || in_array($cover, $duty['assigned'], true)) {
+            return null;
+        }
+        return $this->reasonsAgainst($cover, $duty) === [] ? $cover : null;
+    }
+
+    /**
+     * Every reason $code can't take $duty, in the allocator's order (the first
+     * one is what the page shows). [] means they can.
+     */
+    public function reasonsAgainst(string $code, array $duty): array
+    {
+        $s   = $this->staff[$code] ?? null;
+        $day = self::weekdayKey($duty['date']);
+        $out = [];
+
+        if (!$s || !$s['active']) {
+            $out[] = 'Inactive';
+        } elseif ($s['paused']) {
+            $out[] = 'Temporarily paused';
+        }
+        if ($this->onLeave($code, $duty['date'])) {
+            $out[] = $this->leaveReason($code, $duty['date']);
+        }
+        if ($day !== null && !$this->freeForAll($code, $day, $duty['slots'])) {
+            $out[] = 'Not free for every slot';
+        }
+        if ($this->clashesOn($code, $duty['date'], $duty['slots'], $duty['id'])) {
+            $out[] = 'Already booked that day';
+        }
+        return $out;
+    }
+
+    /**
+     * Who to add to $duty, without changing anything:
+     *   ['picked' => ['MEM', 'TSS'], 'rejected' => [['code' => 'MAB', 'why' => 'Not free for every slot'], …],
+     *    'fatal' => null]       // or a message when the duty can't be filled at all
+     */
+    public function evaluate(array $duty): array
+    {
+        if (self::weekdayKey($duty['date']) === null) {
+            return ['picked' => [], 'rejected' => [], 'fatal' => 'That date falls on a weekend — duties are Monday to Friday.'];
+        }
+
+        $eligible = [];
+        $rejected = [];
+        foreach ($this->staff as $code => $s) {
+            $code = (string) $code;    // array keys that look like numbers become ints
+            if (in_array($code, $duty['assigned'], true)) {
+                continue;              // already on it
+            }
+            $why = $this->reasonsAgainst($code, $duty);
+            if ($why) {
+                $rejected[] = ['code' => $code, 'why' => $why[0]];
+                continue;
+            }
+            $eligible[] = [
+                'code'   => $code,
+                'duties' => $this->dutyCount($code, $duty['date']),
+                'hours'  => $this->hours[$code] ?? 0.0,
+            ];
+        }
+
+        // The fairness rule: fewest duties that week, then fewest course
+        // hours, then code. <=> on two arrays compares them item by item.
+        usort($eligible, fn($a, $b) => [$a['duties'], $a['hours'], $a['code']] <=> [$b['duties'], $b['hours'], $b['code']]);
+
+        $need = max(0, $duty['headcount'] - count($duty['assigned']));
+        return [
+            'picked'   => array_column(array_slice($eligible, 0, $need), 'code'),
+            'rejected' => $rejected,
+            'fatal'    => null,
+        ];
+    }
+
+    /**
+     * What is wrong with the people already on $duty: code => problem, for
+     * those who have one. The same checks and order as dutyProblems() in
+     * scheduler.js; the Replace note is built from it.
+     */
+    public function problems(array $duty): array
+    {
+        $day = self::weekdayKey($duty['date']);
+        $out = [];
+        foreach ($duty['assigned'] as $code) {
+            $s = $this->staff[$code] ?? null;
+            if ($this->clashesOn($code, $duty['date'], $duty['slots'], $duty['id'])) {
+                $out[$code] = 'double-booked';
+            } elseif ($this->onLeave($code, $duty['date'])) {
+                $out[$code] = $this->leaveReason($code, $duty['date']);
+            } elseif ($day !== null && !$this->freeForAll($code, $day, $duty['slots'])) {
+                $out[$code] = 'not free for every slot';
+            } elseif ($s && !$s['active']) {
+                $out[$code] = 'inactive';
+            } elseif ($s && $s['paused']) {
+                $out[$code] = 'paused';
+            }
+        }
+        return $out;
+    }
+
+    // ------------------------------------------------------------------
+    // Keeping the allocator's copy in step with the database
+    // ------------------------------------------------------------------
+
+    /** The allocator's current copy of one duty, or null. */
+    public function duty(string $id): ?array
+    {
+        return $this->duties[$id] ?? null;
+    }
+
+    /** After addAssignment(): $code is now on the duty. */
+    public function apply(string $dutyId, string $code): void
+    {
+        $this->duties[$dutyId]['assigned'][] = $code;
+    }
+
+    /** After removeAssignment(): $code is no longer on the duty. */
+    public function remove(string $dutyId, string $code): void
+    {
+        $this->duties[$dutyId]['assigned'] = array_values(array_diff($this->duties[$dutyId]['assigned'], [$code]));
+    }
+}

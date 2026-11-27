@@ -17,10 +17,12 @@
 -- table cannot drift out of step when the officer moves a session.
 --
 -- One row = one busy hour. A two-hour meeting is two rows (start_hour 13 and
--- 14). start_hour 8..15 are the eight one-hour slots '8-9' ... '3-4' of the
--- teaching day (DutyModel::SLOTS / SLOT_HOURS), on the 24-hour clock like
--- timetable_sessions. day_of_week uses the same ENUM as timetable_sessions,
--- so the two can be compared directly.
+-- 14). start_hour is one of the eight one-hour slots of the teaching day
+-- (DutyModel::SLOTS / SLOT_HOURS): 8..11 ('8-9' ... '11-12') and 13..16
+-- ('1-2' ... '4-5'), on the 24-hour clock like timetable_sessions. 12 is the
+-- 12-1 PM lunch break, which is never a slot (chk_busy_hour). day_of_week
+-- uses the same ENUM as timetable_sessions, so the two can be compared
+-- directly.
 --
 -- The primary key (staff_code, day_of_week, start_hour) means the same hour
 -- cannot be stored twice for one person. If the member is removed, their busy
@@ -28,9 +30,9 @@
 CREATE TABLE staff_busy_slots (
     staff_code  VARCHAR(12) NOT NULL,
     day_of_week ENUM('mon','tue','wed','thu','fri') NOT NULL,
-    start_hour  TINYINT     NOT NULL,             -- 8 = 8-9 ... 15 = 3-4
+    start_hour  TINYINT     NOT NULL,             -- 8 = 8-9 ... 16 = 4-5, never 12
     reason      VARCHAR(80) NULL,                 -- shown on the Who's free grid
     PRIMARY KEY (staff_code, day_of_week, start_hour),
     CONSTRAINT fk_busy_staff FOREIGN KEY (staff_code) REFERENCES staff(code) ON DELETE CASCADE,
-    CONSTRAINT chk_busy_hour CHECK (start_hour BETWEEN 8 AND 15)
+    CONSTRAINT chk_busy_hour CHECK (start_hour BETWEEN 8 AND 16 AND start_hour <> 12)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

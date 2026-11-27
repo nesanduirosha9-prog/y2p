@@ -4,19 +4,20 @@
 -- Four duties, Monday to Friday of the current week (@mon = this Monday):
 --   d1 Mon 10-12 CS1101  3 needed, 3 on   -> full, no problems: TMF, MEM
 --                                           and MNA are all free then
---                                           (nobody who instructs CS2201,
---                                           which has a Mon 9-11 session)
 --   d2 Tue  8-10 CS2203  2 needed, 1 on   -> short by 1, AND its one person
 --                                           (MKO) is on leave that day
 --   d3 Thu 13-15 IS1103  2 needed, 0 on   -> short, for "Fill" / Auto-allocate
 --   d4 Fri  9-10 CS2202  2 needed, 0 on   -> short
 -- Each requester is the lecturer of that course in 004_course_staff.sql.
 --
--- The leave conflict: MKO is on sick leave on Tuesday with MAT named as the
--- cover, so the board can show "Use MAT". The date was picked so that seed
+-- The leave conflict: MKO is on sick leave on Tuesday with MEQ named as the
+-- cover, so the board can show "Use MEQ". The date was picked so that seed
 -- 009's leave_days unique keys are never hit: MKO never takes leave in 009,
--- and MAT only covers there on CURDATE() + 10, which is never this week's
--- Tuesday. MAT has no timetable session or busy slot on Tuesday 8-10.
+-- and MEQ only covers there on CURDATE() + 20, which is never this week's
+-- Tuesday. MEQ is free on Tuesday 8-10: no busy slot, and they are only on
+-- lecture/tutorial courses, which never make anyone busy (Who's free rule).
+-- (Until 2026-11-27 the cover was MAT, but the matrix now puts MAT on
+-- CS2202, whose lab is Tuesday 8-9, so MAT could no longer cover.)
 --
 -- Re-runnable: deleting the duties removes their assignments (CASCADE). The
 -- leave row needs no delete of its own, because seed 009 runs first and
@@ -44,4 +45,4 @@ INSERT INTO leave_requests (id, requester_code, leave_type, start_date, end_date
     (@lv, 'MKO', 'sick', @mon + INTERVAL 1 DAY, @mon + INTERVAL 1 DAY, 'Fever', NOW() - INTERVAL 1 DAY);
 
 INSERT INTO leave_days (leave_id, requester_code, leave_date, cover_code) VALUES
-    (@lv, 'MKO', @mon + INTERVAL 1 DAY, 'MAT');
+    (@lv, 'MKO', @mon + INTERVAL 1 DAY, 'MEQ');
