@@ -1,0 +1,136 @@
+<?php
+
+namespace app\models;
+
+use app\core\Database;
+use PDO;
+
+// AvailabilityModel: when each junior staff member is free (Workload → Who's
+// free), and who is on leave. The Duty Scheduler (js/scheduler.js) reads both,
+// and so will the server-side allocator in Phase 3.
+//
+// Reads only. Nothing here writes to the database.
+//
+// grid()          free slots per person per weekday. Everyone starts FREE in
+//                 every slot (decision D4), and these take slots away:
+//                   1. staff_busy_slots (043): hours the person marked busy
+//                   2. timetable_sessions (005): the Lab / Practical sessions
+//                      of every course they are allocated to in
+//                      course_support_staff (041)
+//                 Tutorials and lectures do NOT make anyone busy yet: nothing
+//                 records which instructor takes a tutorial, and no junior is
+//                 a lecturer. (Interim rule for Q8, decided 2026-11-26.)
+// leaveBetween()  approved leave, one entry per leave DAY, read from
+//                 leave_requests + leave_days (009). Kept in this Part 1 file
+//                 so LeaveRequestModel is not edited while Q10 (who owns
+//                 leave) is open. leave_requests has no status column, so
+//                 every leave row counts as approved.
+//
+// Both return exactly the shapes WorkloadPrototypeData::availability() and
+// ::leave() returned, so js/scheduler.js does not change.
+class AvailabilityModel
+{
+    /**
+     * Free slot labels per person per weekday:
+     *   ['MAB' => ['mon' => ['8-9', '9-10', '1-2', …], 'tue' => [...], …], …]
+     *
+     * @param array $roster   CourseWorkloadModel::roster() (each has 'code')
+     * @param int   $semester 1 or 2: only this semester's sessions count
+     */
+    public function grid(array $roster, int $semester): array
+    {
+        $pdo = Database::getConnection();
+
+        // $busy[code][day][hour] = true for every busy hour.
+        $busy = [];
+
+        // 1. Hours people marked as busy. One row = one hour.
+        $rows = $pdo->query(
+            "SELECT staff_code, day_of_week, start_hour FROM staff_busy_slots"
+        )->fetchAll(PDO::FETCH_ASSOC);
+
+        foreach ($rows as $r) {
+            $busy[$r['staff_code']][$r['day_of_week']][(int) $r['start_hour']] = true;
+        }
+
+        // 2. Lab and practical sessions of the courses each person is on.
+        // One row = one session, which can last several hours.
+        $stmt = $pdo->prepare(
+            "SELECT css.staff_code, ts.day_of_week, ts.start_hour, ts.duration_hours
+             FROM course_support_staff css
+             JOIN timetable_sessions ts ON ts.course_code = css.course_code
+             WHERE ts.session_type IN ('lab', 'practical')
+               AND ts.semester = :sem"
+        );
+        $stmt->execute([':sem' => $semester]);
+
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            $start = (int) $r['start_hour'];
+            $end   = $start + (int) $r['duration_hours'];
+            for ($hour = $start; $hour < $end; $hour++) {
+                $busy[$r['staff_code']][$r['day_of_week']][$hour] = true;
+            }
+        }
+
+        // Turn "busy hours" into "free slot labels" for everyone on the roster.
+        // Looping over SLOT_HOURS means hours that are not slots (the lunch
+        // hour, anything outside 8 AM–5 PM) are simply never looked at.
+        $grid = [];
+        foreach ($roster as $person) {
+            $code = $person['code'];
+            foreach (array_keys(DutyModel::WEEKDAYS) as $day) {
+                $free = [];
+                foreach (DutyModel::SLOT_HOURS as $label => $hour) {
+                    if (empty($busy[$code][$day][$hour])) {
+                        $free[] = $label;
+                    }
+                }
+                $grid[$code][$day] = $free;
+            }
+        }
+        return $grid;
+    }
+
+    /**
+     * Leave between two dates (inclusive), one entry per leave day:
+     *   ['code' => 'MKO', 'from' => '2026-11-24', 'to' => '2026-11-24',
+     *    'reason' => 'Sick', 'cover' => ['2026-11-24' => 'MAT'],
+     *    'time_from' => null, 'time_to' => null]     // '09:00' / '12:00' for part of a day
+     *
+     * Why one entry per DAY and not one per request: leave days are picked
+     * dates, not a range (Monday and Wednesday off, Tuesday at work), and
+     * scheduler.js tests "on leave" with from <= date <= to.
+     *
+     * @param string $from 'YYYY-MM-DD'
+     * @param string $to   'YYYY-MM-DD'
+     */
+    public function leaveBetween(string $from, string $to): array
+    {
+        $stmt = Database::getConnection()->prepare(
+            "SELECT r.requester_code, r.leave_type, r.time_from, r.time_to,
+                    d.leave_date, d.cover_code
+             FROM leave_days d
+             JOIN leave_requests r ON r.id = d.leave_id
+             WHERE d.leave_date BETWEEN :from AND :to
+             ORDER BY d.leave_date, r.requester_code"
+        );
+        $stmt->execute([':from' => $from, ':to' => $to]);
+
+        $leave = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            $date = $r['leave_date'];
+            $leave[] = [
+                'code'      => $r['requester_code'],
+                'from'      => $date,
+                'to'        => $date,
+                // The page adds " leave", so this reads "Sick leave".
+                'reason'    => $r['leave_type'] === 'sick' ? 'Sick' : 'Other',
+                'cover'     => $r['cover_code'] === null ? [] : [$date => $r['cover_code']],
+                // '09:00:00' -> '09:00'; NULL means the whole day.
+                'time_from' => $r['time_from'] === null ? null : substr($r['time_from'], 0, 5),
+                'time_to'   => $r['time_to'] === null ? null : substr($r['time_to'], 0, 5),
+            ];
+        }
+        return $leave;
+    }
+}
