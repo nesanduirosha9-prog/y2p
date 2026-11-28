@@ -72,7 +72,7 @@ class DutyAllocator
 
         return new self(
             $roster,
-            $availability->grid($roster, $sem),
+            $availability->grid($roster, $courses, $sem),
             $availability->leaveBetween($monday, $friday),
             (new DutyModel())->between($monday, $friday),
             // Course hours only: the fairness rule counts duties itself.

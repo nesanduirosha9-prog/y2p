@@ -263,7 +263,7 @@ $router->get('/workload/scheduler', function (Request $request, Response $respon
 // literal segment, so none can shadow another:
 //   POST /workload/allocations (2) · /workload/allocations/move (3)
 //   DELETE /workload/allocations/{course}/{staff} (4)
-//   PUT /workload/courses/{code}/target (4, literal "target")
+//   PUT /workload/courses/{code}/type|target|hours (4, literal last segment)
 //   POST/DELETE /workload/staff/{code}/pause (4, literal "pause")
 $router->post('/workload/allocations', function (Request $request, Response $response) {
     return (new AllocationsController())->assign($request, $response);
@@ -274,8 +274,14 @@ $router->post('/workload/allocations/move', function (Request $request, Response
 $router->delete('/workload/allocations/{course}/{staff}', function (Request $request, Response $response, array $params) {
     return (new AllocationsController())->unassign($request, $response, $params);
 });
+$router->put('/workload/courses/{code}/type', function (Request $request, Response $response, array $params) {
+    return (new AllocationsController())->setType($request, $response, $params);
+});
 $router->put('/workload/courses/{code}/target', function (Request $request, Response $response, array $params) {
     return (new AllocationsController())->setTarget($request, $response, $params);
+});
+$router->put('/workload/courses/{code}/hours', function (Request $request, Response $response, array $params) {
+    return (new AllocationsController())->setHours($request, $response, $params);
 });
 $router->post('/workload/staff/{code}/pause', function (Request $request, Response $response, array $params) {
     return (new AllocationsController())->pause($request, $response, $params);

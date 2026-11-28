@@ -1,23 +1,25 @@
 -- 041_course_support_staff.sql — who supports each course in the Workload
--- matrix. The matrix has one row per course that has timetable sessions
--- (seed 016); its session type and weekly hours come from those sessions:
+-- matrix (the spreadsheet's Instructor 1..8 columns). Every semester-1
+-- course is a row; its type and hours are seed 040's settings, else the
+-- timetable (seed 016). What each person on a row earns for the semester
+-- (CourseWorkloadModel::hoursFor()):
 --
---   CS1101 Lab 3 h · CS1102 Lecture 2 h · CS1103 Tutorial 1 h ·
---   CS2201 Lab 2 h · CS2202 Lab 1 h · CS2203 Tutorial 2 h ·
---   IS1101 Lecture 1 h · IS1103 Lab 3 h
---
--- (CS2201's seeded timetable, seed 016, has both a lab and a tutorial
--- session. Keeping a course to one type is the officer's timetable form's
--- job (Part 2 handover); the matrix just shows the first by priority, Lab.)
+--   CS1101 Practicals 3 h/wk -> 45 h · CS1102 Coordination (Lecture) 2 h -> 30 h
+--   CS1103 Tutorials 1 h -> 30 h     · CS2201 Practicals 2 h -> 30 h
+--   CS2202 Practicals 1 h -> 15 h    · CS2203 Tutorials 2 h -> 60 h
+--   IS1101 Assignment Marking 110 students -> 7 h · IS1103 Practicals 3 h -> 45 h
+--   plus TSS, CS1102's TAL lecturer at 0.3: 27 h
 --
 -- The demo is deliberately uneven, to have something to show:
 --   - four rows are full (CS1101 4/4, CS1102 2/2, CS2202 4/4, IS1103 4/4)
 --     and four are short (CS1103 1/4, CS2201 3/5, CS2203 2/4, IS1101 1/2),
---     so "Suggest allocation" has gaps to fill;
---   - loads (hours/week): MKA 7, TMF 6, MAB 5, MAD/MEQ/MKO 4, AMD/MEM/MYB 3,
---     MNA/MYD 2, MAT 1, TSS 0; median 3 h. MKA, TMF and MAB are at or above
---     1.5 x median (overloaded) and TSS and MAT at or below 0.6 x median
---     (under-used), so it also has load to even out.
+--     so "Suggest allocation" has gaps to fill; the courses with no
+--     timetable sessions have nobody yet;
+--   - semester loads: MKA 105, TMF/MEQ/MKO 90, MAB 75, MAD 52,
+--     MEM/MYD/AMD/MYB 45, MNA 30, TSS 27, MAT 15; median 45 h. MKA, TMF,
+--     MEQ, MKO and MAB are at or above 1.5 x median (overloaded) and MAT
+--     and TSS at or below 0.6 x median (under-used), so there is load to
+--     even out.
 -- A Coordinator (MKA) is junior staff too, so they can be allocated.
 --
 -- The last two statements make course_staff's instructor rows match the
@@ -27,8 +29,8 @@
 --   2. give everyone in this table an 'instructor' row for their course.
 -- Without step 1, an instructor added by clicking in the app would survive a
 -- plain `--seed`, because seed 004 only INSERT IGNOREs and never deletes.
--- Courses with no timetable sessions are not in the matrix, so step 1 also
--- clears the instructors seed 004 gave them. INSERT IGNORE skips a person who
+-- Step 1 also clears the instructors seed 004 gave to courses nobody is
+-- allocated to here, so they show as empty rows. INSERT IGNORE skips a person who
 -- is also the course's lecturer (same key). course_staff belongs to Part 2's
 -- pages, so Part 2 knows this seed sets its instructor rows.
 --

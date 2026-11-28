@@ -729,6 +729,131 @@
 }
 .wm-balance-move i { color: #94a3b8; font-size: 10px; }
 
+/* ---- The spreadsheet's three views (Phase 1R) ----
+   By course, Course hours and By staff. Mostly numbers, so: right-aligned
+   columns with same-width digits, timetable defaults in grey, and the first
+   column kept in view while the wide tables scroll sideways. */
+.wm-table th.wm-num,
+.wm-table td.wm-num {
+    text-align: right;
+    padding-left: 10px;
+    padding-right: 10px;
+    font-variant-numeric: tabular-nums;
+}
+/* Figures stay on one line; headings may wrap ("Coordination (Projects)"),
+   which keeps the wide views narrow. */
+.wm-table td.wm-num { white-space: nowrap; }
+/* .dir-table (directory.css) keeps every heading on one line; let these wrap. */
+.wm-table thead th.wm-num { white-space: normal; min-width: 64px; vertical-align: bottom; }
+/* A value that comes from the timetable, not one the Coordinator saved.
+   The cell's title says so ("From the timetable"). */
+.wm-table td.wm-default { color: #94a3b8; }
+.wm-table td.wm-default[title] { cursor: help; }
+/* "(3)" after the hours in By staff: how many courses of that type */
+.wm-count { font-size: 11px; color: #94a3b8; font-weight: 500; }
+
+/* By staff's Total: the load band colours the number itself. (.wm-staff-load
+   above is a column box; here it is just the number.) */
+strong.wm-staff-load { display: inline; font-size: 14px; color: #0f1c2e; }
+strong.wm-staff-load.band-over  { color: #dc2626; }
+strong.wm-staff-load.band-heavy { color: #b45309; }
+strong.wm-staff-load.band-under { color: #94a3b8; }
+
+/* The first column (course code / staff member) stays put when the table
+   scrolls sideways inside .dir-scroll. It needs its own background, or the
+   scrolling cells would show through it. */
+.wm-table thead th:first-child,
+.wm-table .wm-data-row td:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+}
+.wm-table .wm-data-row td:first-child { background: #fff; }
+.wm-table .wm-data-row:hover td:first-child { background: #f8fafc; }
+
+/* Type dropdown (By course, Coordinator only). Red while the course has no
+   type, because nobody can be assigned until it has one. */
+.wm-type-select {
+    width: 100%;
+    min-width: 200px;
+    border: 1px solid #dde3ee;
+    border-radius: 8px;
+    padding: 6px 8px;
+    font-size: 12px;
+    font-family: inherit;
+    font-weight: 600;
+    color: #0f1c2e;
+    background: #fff;
+    cursor: pointer;
+}
+.wm-type-select:focus { outline: none; border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12); }
+.wm-type-select.is-unset { border-color: #fecaca; background: #fef2f2; color: #b91c1c; }
+
+/* First cell of the Course hours view: the course code, then its pencil */
+.wm-course-edit { display: inline-flex; align-items: center; gap: 8px; }
+
+/* Pencil that opens the Course hours editor; same look as the "+" chip */
+.wm-edit-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    border: 1px solid #e2e8f0;
+    background: #fff;
+    color: #64748b;
+    font-size: 11px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: all 0.15s ease;
+}
+.wm-edit-btn:hover { border-color: #2563eb; color: #2563eb; background: #eff6ff; }
+
+/* ---- Course hours editor (.side-drawer; inputs styled by components.css) ---- */
+.wm-hours-hint { margin: 6px 0 0; font-size: 11.5px; color: #94a3b8; line-height: 1.4; }
+.wm-hours-preview {
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    background: #f8fafc;
+    padding: 12px 14px;
+}
+.wm-hours-preview-title {
+    margin: 0 0 8px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    color: #64748b;
+}
+/* Label left, hours right: a two-column grid */
+.wm-hours-preview dl {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 6px 16px;
+    margin: 0;
+    font-size: 13px;
+}
+.wm-hours-preview dt { color: #475569; }
+.wm-hours-preview dd {
+    margin: 0;
+    text-align: right;
+    font-weight: 700;
+    color: #0f1c2e;
+    font-variant-numeric: tabular-nums;
+}
+.wm-hours-error {
+    margin: 0;
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid #fecaca;
+    background: #fef2f2;
+    color: #b91c1c;
+    font-size: 12.5px;
+}
+/* An author `display` would beat the browser's [hidden] rule; keep them hidden. */
+.wm-hours-error[hidden],
+#wmHoursShareRow[hidden] { display: none; }
+
 /* ---- Responsive ---- */
 @media (max-width: 900px) {
     .wm-search { flex-basis: 100%; }

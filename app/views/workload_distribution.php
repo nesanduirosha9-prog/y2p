@@ -4,9 +4,11 @@
 // Department In-Charge.
 //
 // Two jobs on one page, as tabs:
-//   Courses     the semester allocation — who supports which course, for which
-//               session type (one row per course on the timetable). Both
-//               positions; only the Coordinator edits.
+//   Courses     the semester allocation, in three views that follow the
+//               department's workload spreadsheet: By course (type and
+//               instructors), Course hours (weekly hours, students, TAL) and
+//               By staff (hours and count per type). One row per course of the
+//               semester. Both positions; only the Coordinator edits.
 //   This week   dated duties needing cover            (spreadsheet Main sheet)
 //   Requests    the queue lecturers file into         (Request sheet)
 //   Who's free  the availability every duty is checked against (Mon–Fri sheets)
@@ -70,6 +72,9 @@ $panel = fn(string ...$t) => in_array($tab, $t, true) ? '' : 'hidden';
                         <button type="button" class="seg-btn active" data-view="course">
                             <i class="fa-solid fa-book-open"></i> By course
                         </button>
+                        <button type="button" class="seg-btn" data-view="hours">
+                            <i class="fa-solid fa-clock"></i> Course hours
+                        </button>
                         <button type="button" class="seg-btn" data-view="staff">
                             <i class="fa-solid fa-user-group"></i> By staff
                         </button>
@@ -101,12 +106,13 @@ $panel = fn(string ...$t) => in_array($tab, $t, true) ? '' : 'hidden';
                     </div>
 
                     <div class="wm-filter-group">
-                        <label class="wm-filter-label" for="wmSessionType">Session type</label>
-                        <select class="wm-select" id="wmSessionType">
+                        <label class="wm-filter-label" for="wmType">Type</label>
+                        <select class="wm-select" id="wmType">
                             <option value="all">All types</option>
-                            <?php foreach (CourseWorkloadModel::SESSION_TYPES as $key => $label): ?>
+                            <?php foreach (CourseWorkloadModel::SUPPORT_TYPES as $key => $label): ?>
                                 <option value="<?= htmlspecialchars($key) ?>"><?= htmlspecialchars($label) ?></option>
                             <?php endforeach; ?>
+                            <option value="none"><?= htmlspecialchars(CourseWorkloadModel::NOT_SET) ?></option>
                         </select>
                     </div>
 
@@ -172,12 +178,12 @@ $panel = fn(string ...$t) => in_array($tab, $t, true) ? '' : 'hidden';
                 <div class="wm-drawer-body" id="wmDrawerBody"></div>
             </aside>
 
-            <!-- Load drawer: everyone's weekly hours; picking a member filters the table -->
+            <!-- Load drawer: everyone's semester hours; picking a member filters the table -->
             <aside class="wm-drawer" id="wmLoadDrawer" hidden aria-labelledby="wmLoadTitle">
                 <div class="wm-drawer-head">
                     <div>
                         <span class="wm-drawer-tag">Staff load</span>
-                        <h3 class="wm-drawer-title" id="wmLoadTitle">Weekly hours from course allocations</h3>
+                        <h3 class="wm-drawer-title" id="wmLoadTitle">Semester hours from course allocations</h3>
                         <p class="wm-drawer-sub" id="wmLoadSub">—</p>
                     </div>
                     <button type="button" class="wm-drawer-close" data-drawer-close aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
@@ -205,7 +211,7 @@ $panel = fn(string ...$t) => in_array($tab, $t, true) ? '' : 'hidden';
                     <div class="side-drawer-header">
                         <div>
                             <h3 class="side-drawer-title" id="wmBalanceTitle">Suggested allocation</h3>
-                            <p class="side-drawer-subtitle">Fill every course to its target, then even out the weekly load</p>
+                            <p class="side-drawer-subtitle">Fill every course to its target, then even out the semester load</p>
                         </div>
                         <button type="button" class="side-drawer-close" id="wmBalanceClose" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
                     </div>
@@ -216,6 +222,58 @@ $panel = fn(string ...$t) => in_array($tab, $t, true) ? '' : 'hidden';
                     </div>
                 </div>
             </div>
+
+            <?php if ($canEdit): ?>
+            <!-- Course hours editor (Coordinator only): the "Course Workload"
+                 sheet's figures for one course. Opened from a row's pencil in
+                 the Course hours view; workload_matrix.js fills it and saves it
+                 with PUT /workload/courses/{code}/hours. An EMPTY box means "use
+                 the default" (the timetable's hours / no students entered). -->
+            <div class="side-drawer-overlay" id="wmHoursModal" hidden>
+                <div class="side-drawer" role="dialog" aria-modal="true" aria-labelledby="wmHoursTitle">
+                    <div class="side-drawer-header">
+                        <div>
+                            <h3 class="side-drawer-title" id="wmHoursTitle">Course hours</h3>
+                            <p class="side-drawer-subtitle" id="wmHoursSub">—</p>
+                        </div>
+                        <button type="button" class="side-drawer-close" id="wmHoursClose" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+                    </div>
+                    <form class="side-drawer-body" id="wmHoursForm" novalidate>
+                        <div class="form-row">
+                            <label for="wmHoursLecture">Lecture hours a week</label>
+                            <input type="number" id="wmHoursLecture" min="0" max="40" step="0.5">
+                            <p class="wm-hours-hint" id="wmHoursLectureHint"></p>
+                        </div>
+                        <div class="form-row">
+                            <label for="wmHoursCoursework">Coursework hours a week</label>
+                            <input type="number" id="wmHoursCoursework" min="0" max="40" step="0.5">
+                            <p class="wm-hours-hint" id="wmHoursCourseworkHint"></p>
+                        </div>
+                        <div class="form-row">
+                            <label for="wmHoursStudents">Number of students</label>
+                            <input type="number" id="wmHoursStudents" min="0" max="2000" step="1">
+                            <p class="wm-hours-hint">Used for assignment marking: 2 hours per 30 students.</p>
+                        </div>
+                        <div class="form-row">
+                            <label for="wmHoursTal">TAL/TI lecturer</label>
+                            <select id="wmHoursTal"></select>
+                            <p class="wm-hours-hint">A junior who gives part of the lectures.</p>
+                        </div>
+                        <div class="form-row" id="wmHoursShareRow">
+                            <label for="wmHoursShare">Their share of the lectures</label>
+                            <input type="number" id="wmHoursShare" min="0.05" max="1" step="0.05" placeholder="e.g. 0.3">
+                        </div>
+                        <!-- Live preview of the semester figures; the saved ones come back from the server -->
+                        <div class="wm-hours-preview" id="wmHoursPreview" aria-live="polite"></div>
+                        <p class="wm-hours-error" id="wmHoursError" role="alert" hidden></p>
+                    </form>
+                    <div class="side-drawer-footer">
+                        <button type="button" class="btn-drawer-cancel" id="wmHoursCancel">Cancel</button>
+                        <button type="submit" class="btn-drawer-submit" id="wmHoursSave" form="wmHoursForm">Save</button>
+                    </div>
+                </div>
+            </div>
+            <?php endif; ?>
         </div>
     </section>
 

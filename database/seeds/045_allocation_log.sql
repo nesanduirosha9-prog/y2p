@@ -21,23 +21,29 @@
 -- anything deletes from allocation_log; the application only inserts.
 DELETE FROM allocation_log;
 
--- 1. Semester-start allocations. The title is the course's session type,
+-- 1. Semester-start allocations. The title is the course's type label,
 --    found the same way the matrix finds it (CourseWorkloadModel::courses()):
---    Practical, else Lab, else Tutorial, from its timetable sessions; Lecture
---    if it has none of those.
+--    the type saved in course_support (seed 040) if there is one, else
+--    Practicals when the course has a lab or practical session, else
+--    Tutorials when it has a tutorial, else Not set.
 INSERT INTO allocation_log (id, kind, event_date, staff_code, how, note,
                             course_code, course_name, lecturer_code, lecturer_name, title, actor_code)
 SELECT UUID(), 'course', '2026-08-24', ss.staff_code, 'allocated', 'semester start',
        c.code, c.title, l.code, l.name,
        CASE
-           WHEN EXISTS (SELECT 1 FROM timetable_sessions t WHERE t.course_code = c.code AND t.semester = c.semester AND t.session_type = 'practical') THEN 'Practical'
-           WHEN EXISTS (SELECT 1 FROM timetable_sessions t WHERE t.course_code = c.code AND t.semester = c.semester AND t.session_type = 'lab')       THEN 'Lab'
-           WHEN EXISTS (SELECT 1 FROM timetable_sessions t WHERE t.course_code = c.code AND t.semester = c.semester AND t.session_type = 'tutorial')  THEN 'Tutorial'
-           ELSE 'Lecture'
+           WHEN sup.support_type = 'practicals'         THEN 'Practicals'
+           WHEN sup.support_type = 'tutorials'          THEN 'Tutorials'
+           WHEN sup.support_type = 'assignment_marking' THEN 'Assignment Marking'
+           WHEN sup.support_type = 'coord_lecture'      THEN 'Coordination (Lecture)'
+           WHEN sup.support_type = 'coord_projects'     THEN 'Coordination (Projects)'
+           WHEN EXISTS (SELECT 1 FROM timetable_sessions t WHERE t.course_code = c.code AND t.semester = c.semester AND t.session_type IN ('lab', 'practical')) THEN 'Practicals'
+           WHEN EXISTS (SELECT 1 FROM timetable_sessions t WHERE t.course_code = c.code AND t.semester = c.semester AND t.session_type = 'tutorial')            THEN 'Tutorials'
+           ELSE 'Not set'
        END,
        'MKA'
 FROM course_support_staff ss
 JOIN courses c ON c.code = ss.course_code
+LEFT JOIN course_support sup ON sup.course_code = c.code
 LEFT JOIN staff l ON l.code = (SELECT MIN(cs.staff_code) FROM course_staff cs
                                WHERE cs.course_code = c.code AND cs.assignment_role = 'lecturer');
 

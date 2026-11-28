@@ -15,11 +15,15 @@ use PDO;
 //                 every slot (decision D4), and these take slots away:
 //                   1. staff_busy_slots (043): hours the person marked busy
 //                   2. timetable_sessions (005): the Lab / Practical sessions
-//                      of every course they are allocated to in
-//                      course_support_staff (041)
-//                 Tutorials and lectures do NOT make anyone busy yet: nothing
-//                 records which instructor takes a tutorial, and no junior is
-//                 a lecturer. (Interim rule for Q8, decided 2026-11-26.)
+//                      of every course whose TYPE is Practicals, for the
+//                      instructors on that course
+//                 Only Practicals instructors attend sessions. Tutorials do
+//                 not make anyone busy (several instructors share one
+//                 tutorial and nothing records who takes it; decided
+//                 2026-11-26), and Assignment Marking and Coordination are
+//                 done outside the timetable. The course's type and its
+//                 instructors come from CourseWorkloadModel::courses(), the
+//                 same rows the Courses tab shows.
 // leaveBetween()  approved leave, one entry per leave DAY, read from
 //                 leave_requests + leave_days (009). Kept in this Part 1 file
 //                 so LeaveRequestModel is not edited while Q10 (who owns
@@ -35,9 +39,11 @@ class AvailabilityModel
      *   ['MAB' => ['mon' => ['8-9', '9-10', '1-2', …], 'tue' => [...], …], …]
      *
      * @param array $roster   CourseWorkloadModel::roster() (each has 'code')
+     * @param array $courses  CourseWorkloadModel::courses() for $semester
+     *                        (each has 'code', 'type', 'instructors')
      * @param int   $semester 1 or 2: only this semester's sessions count
      */
-    public function grid(array $roster, int $semester): array
+    public function grid(array $roster, array $courses, int $semester): array
     {
         $pdo = Database::getConnection();
 
@@ -53,22 +59,33 @@ class AvailabilityModel
             $busy[$r['staff_code']][$r['day_of_week']][(int) $r['start_hour']] = true;
         }
 
-        // 2. Lab and practical sessions of the courses each person is on.
-        // One row = one session, which can last several hours.
+        // 2. Lab and practical sessions of the Practicals courses.
+        // First: course code => the people who instruct it, Practicals only.
+        $practicalStaff = [];
+        foreach ($courses as $c) {
+            if ($c['type'] === 'practicals') {
+                $practicalStaff[$c['code']] = $c['instructors'];
+            }
+        }
+
+        // Then every lab/practical session this semester. One row = one
+        // session, which can last several hours. A session of a course that
+        // is not in $practicalStaff makes nobody busy.
         $stmt = $pdo->prepare(
-            "SELECT css.staff_code, ts.day_of_week, ts.start_hour, ts.duration_hours
-             FROM course_support_staff css
-             JOIN timetable_sessions ts ON ts.course_code = css.course_code
-             WHERE ts.session_type IN ('lab', 'practical')
-               AND ts.semester = :sem"
+            "SELECT course_code, day_of_week, start_hour, duration_hours
+             FROM timetable_sessions
+             WHERE session_type IN ('lab', 'practical')
+               AND semester = :sem"
         );
         $stmt->execute([':sem' => $semester]);
 
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
             $start = (int) $r['start_hour'];
             $end   = $start + (int) $r['duration_hours'];
-            for ($hour = $start; $hour < $end; $hour++) {
-                $busy[$r['staff_code']][$r['day_of_week']][$hour] = true;
+            foreach ($practicalStaff[$r['course_code']] ?? [] as $code) {
+                for ($hour = $start; $hour < $end; $hour++) {
+                    $busy[$code][$r['day_of_week']][$hour] = true;
+                }
             }
         }
 

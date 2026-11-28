@@ -20,8 +20,8 @@
 --
 -- What the columns mean for each kind:
 --   kind = 'course'  a matrix change.  how = allocated (semester start)
---                    | added | removed.  title = the course's session type
---                    at that moment ("Lab"), event_date = the day it
+--                    | added | removed.  title = the course's type
+--                    at that moment ("Practicals"), event_date = the day it
 --                    happened, start_hour/duration_hours NULL.
 --   kind = 'duty'    a duty change.    how = auto | requested | manual |
 --                    cover | replacement | removed (the duty_assignments.how

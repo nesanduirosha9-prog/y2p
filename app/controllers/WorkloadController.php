@@ -29,7 +29,8 @@ use app\models\DutyModel;
 //                           Both positions; read-only.
 //
 // Data: the Courses matrix reads the database through CourseWorkloadModel
-// (Part 1, Phase 1). The scheduler's people, free slots and leave come from
+// (Part 1, Phase 1; since Phase 1R it follows the department's workload
+// spreadsheet: a type per course and semester hours per person). The scheduler's people, free slots and leave come from
 // the database too (Phase 2: CourseWorkloadModel::roster(), AvailabilityModel,
 // DutyModel's time rules), and so do the duties (Phase 3: DutyModel::
 // between()). Still fixture: the Requests tab's requests (Phase 4) and
@@ -86,8 +87,8 @@ class WorkloadController extends Controller
             $tab = 'courses';
         }
 
-        // The matrix, from the database. Same shapes as the fixture methods
-        // they replace, so the view and workload_matrix.js are unchanged.
+        // The matrix, from the database: every course of the semester with its
+        // settings and hours (CourseWorkloadModel::courses()).
         $model   = new CourseWorkloadModel();
         $roster  = $model->roster();
         $courses = $model->courses(CourseWorkloadModel::semesterNumber());
@@ -115,9 +116,24 @@ class WorkloadController extends Controller
             'matrixData' => [
                 'courses'     => $courses,
                 'staff'       => $roster,
-                // Course hours plus this week's duty count, per person.
+                // Semester hours (also per type) plus this week's duty count,
+                // per person: the "Workload Allocation" sheet's rows.
                 'load'        => CourseWorkloadModel::staffLoad($roster, $courses, $weekDuties),
-                'sessionTypes'  => CourseWorkloadModel::SESSION_TYPES,
+                // Labels: the type dropdown (P/T/AM), the By staff view's
+                // columns, and what a course with no type shows.
+                'supportTypes' => CourseWorkloadModel::SUPPORT_TYPES,
+                'loadColumns'  => CourseWorkloadModel::LOAD_COLUMNS,
+                'notSet'       => CourseWorkloadModel::NOT_SET,
+                // The numbers inside the hour formulas. Only the Course hours
+                // drawer uses them, to preview the figures while typing; the
+                // saved figures always come back from the server.
+                'formula' => [
+                    'weeks'            => CourseWorkloadModel::SEMESTER_WEEKS,
+                    'tutorialFactor'   => CourseWorkloadModel::TUTORIAL_FACTOR,
+                    'lectureFactor'    => CourseWorkloadModel::LECTURE_FACTOR,
+                    'studentsPerBatch' => CourseWorkloadModel::STUDENTS_PER_BATCH,
+                    'hoursPerBatch'    => CourseWorkloadModel::HOURS_PER_BATCH,
+                ],
                 // So the page can say "Reset to default (4)".
                 'defaultTarget' => CourseWorkloadModel::DEFAULT_TARGET,
                 'canEdit'     => $isCoordinator,
@@ -171,10 +187,11 @@ class WorkloadController extends Controller
             // later duties still block those dates in the Requests preview.
             'duties'       => (new DutyModel())->between($week['from'], $until),
             'staff'        => $roster,
-            // Course hours plus this week's duty count (the allocator's
-            // "fewest duties this week" rule reads the duties themselves).
+            // Semester course hours plus this week's duty count. The
+            // allocator's tie-break uses only `hours` ("fewest course hours");
+            // its "fewest duties this week" rule reads the duties themselves.
             'load'         => CourseWorkloadModel::staffLoad($roster, $courses, $weekDuties),
-            'availability' => (new AvailabilityModel())->grid($roster, CourseWorkloadModel::semesterNumber()),
+            'availability' => (new AvailabilityModel())->grid($roster, $courses, CourseWorkloadModel::semesterNumber()),
             'leave'        => (new AvailabilityModel())->leaveBetween($week['from'], $until),
             'slots'        => DutyModel::SLOTS,
             'slotHours'    => DutyModel::SLOT_HOURS,

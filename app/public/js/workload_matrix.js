@@ -1,32 +1,42 @@
-// workload_matrix.js — the Workload Matrix screen (/workload/distribution).
+// workload_matrix.js — the Workload → Courses tab (/workload/distribution).
 //
 // Renders everything from the #wmData payload that
-// WorkloadController::distribution() emits. No markup in here depends on the
-// fixture being fake: when the models land, the same JSON arrives from the
-// database and this file does not change.
+// WorkloadController::distribution() emits (CourseWorkloadModel's rows).
 //
-// What it does beyond the spreadsheet it replaces:
-//   - two readings of one dataset: by course (the sheet's shape) and by staff
-//     (who is doing what), which the sheet cannot show at all;
+// It follows the department's workload spreadsheet, one view per sheet:
+//   By course     the "Workload" sheet: each course's type (P/T/AM) and who
+//                 instructs it, with the hours each of them gets
+//   Course hours  the "Course Workload" sheet: lecture and coursework hours a
+//                 week, students, the TAL/TI lecturer, and the semester figures
+//   By staff      the "Workload Allocation" sheet: per person, hours and count
+//                 per type, total hours and total tasks
+// Hours are per person for the whole SEMESTER. The server works them out
+// (CourseWorkloadModel::hoursFor() / talHours()) and sends them in each row
+// (c.hours, c.tal_hours); this file only adds them up. The one exception is
+// the Course hours editor's live preview (previewFigures()), which repeats
+// the formulas so the Coordinator sees the result while typing; what is saved
+// always comes back from the server.
+//
+// What it does beyond the spreadsheet:
 //   - a staff-load drawer that recomputes the moment you assign or unassign,
 //     so the consequence of an allocation is visible while you make it;
 //   - assignment from a list sorted lightest-load-first, so the fair choice is
 //     the default choice rather than something you work out by eye;
-//   - "needs attention" derived from the data (under-staffed, overloaded,
+//   - "needs attention" derived from the data (under-staffed, no type,
 //     inactive staff still allocated) instead of hand-coloured red cells.
 //
-// Saving: every change goes through assign() / unassign() / move(), which
-// send it to coordinator/AllocationsController with fetch() and change the
-// page's copy of the data only AFTER the server says yes. The browser still
-// checks blockReason() first, for instant feedback, but the server re-checks
+// Saving: every change goes through assign() / unassign() / move() /
+// setTarget() / setType() / saveHours(), which send it to
+// coordinator/AllocationsController with fetch() and change the page's copy
+// of the data only AFTER the server says yes. The browser still checks
+// blockReason() first, for instant feedback, but the server re-checks
 // everything and its answer (and its message, on a refusal) is what counts.
-// One row per course: the rows come from the officer's timetable (see
-// CourseWorkloadModel::courses()), so a row's id is simply its course code.
+// One row per course of the semester, so a row's id is simply its course code.
 //
 // "Suggest allocation" (suggestPlan()) first proposes people for every course
 // below its target, then moves that even out the load. It is advice worked out
 // here in the browser; each Apply is a normal assign/move, re-checked by the
-// server.
+// server. Courses with no type are left out: their hours are not known yet.
 (function () {
     const root = document.getElementById('wmPage');
     const dataEl = document.getElementById('wmData');
@@ -35,29 +45,34 @@
     const DATA = JSON.parse(dataEl.textContent);
     const canEdit = DATA.canEdit === true;
 
-    // Course rows are mutated in place by assign/unassign/move/setTarget. _id
-    // is the course code, the same value the endpoints take.
+    // Course rows are changed in place by the mutations below. _id is the
+    // course code, the same value the endpoints take.
     const courses = DATA.courses.map(c => Object.assign({ _id: c.code }, c));
     const staffByCode = {};
     DATA.staff.forEach(s => { staffByCode[s.code] = s; });
 
-    const SESSION_TYPES = DATA.sessionTypes;
+    const TYPES = DATA.supportTypes;          // 'practicals' => 'Practicals', … (the P/T/AM list)
+    const LOAD_COLUMNS = DATA.loadColumns;    // 'lectures' => 'Lectures', 'practicals' => …
+    const NOT_SET = DATA.notSet;              // "Not set"
+    const F = DATA.formula;                   // the numbers in the hour formulas (preview only)
     const DEFAULT_TARGET = DATA.defaultTarget;
 
-    // Load thresholds, in weekly hours. Derived from the median so the bands
+    // Load thresholds, in semester hours. Derived from the median so the bands
     // stay meaningful whatever the department's size.
     const BAND = { light: 0.6, heavy: 1.25, overload: 1.5 };
 
     const BAND_LABEL = { over: 'Overloaded', heavy: 'Heavy', ok: 'Balanced', under: 'Under-used' };
 
-    const state = { view: 'course', search: '', year: 'all', program: 'all', sessionType: 'all', staff: null };
+    const state = { view: 'course', search: '', year: 'all', program: 'all', type: 'all', staff: null };
 
     // ---------------------------------------------------------------- helpers
     const el = id => document.getElementById(id);
     const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, m => (
         { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]
     ));
-    const typeLabel = k => SESSION_TYPES[k] || k;
+    const typeLabel = k => (k ? TYPES[k] || k : NOT_SET);
+    // 52.5 -> "52.5h", 45 -> "45h": one decimal at most, like the server.
+    const hrs = n => (Math.round((Number(n) || 0) * 10) / 10) + 'h';
     const yearLabel = y => ({ 1: '1st', 2: '2nd', 3: '3rd', 4: '4th' }[y] || y) + ' year';
 
     // fetch() wrapper, copied from js/lecture_halls.js. Always JSON:
@@ -85,20 +100,38 @@
     // click sends one request, not two.
     const pending = new Set();
 
-    /** Recompute every staff member's load from the current allocations. */
+    /**
+     * Every staff member's load from the current allocations: the "Workload
+     * Allocation" sheet's rows. The same sums as CourseWorkloadModel::
+     * staffLoad(), over the hours the server put in each row:
+     *   courses  total tasks (courses they instruct + courses they lecture as TAL)
+     *   hours    total semester hours
+     *   by_type  {lectures: {hours, count}, practicals: {…}, …, not_set: {…}}
+     */
     function computeLoad() {
         const load = {};
         DATA.staff.forEach(s => {
-            load[s.code] = { code: s.code, name: s.name, active: s.active, paused: s.paused, courses: 0, hours: 0 };
+            const byType = {};
+            Object.keys(LOAD_COLUMNS).concat('not_set').forEach(k => { byType[k] = { hours: 0, count: 0 }; });
+            load[s.code] = { code: s.code, name: s.name, active: s.active, paused: s.paused, courses: 0, hours: 0, by_type: byType };
         });
+
+        // One task for `code`, worth `hours`, under `column`.
+        const add = (code, column, hours) => {
+            const l = load[code];
+            if (!l) return;                     // not on the roster (e.g. a senior)
+            l.courses++;
+            l.hours += hours;
+            l.by_type[column].count++;
+            l.by_type[column].hours += hours;
+        };
         courses.forEach(c => {
-            c.instructors.forEach(code => {
-                if (load[code]) {
-                    load[code].courses++;
-                    load[code].hours += Number(c.hours) || 0;
-                }
-            });
+            c.instructors.forEach(code => add(code, c.type || 'not_set', Number(c.hours) || 0));
+            if (c.tal) add(c.tal, 'lectures', Number(c.tal_hours) || 0);
         });
+
+        // Adding decimals can leave 52.00000001; round once, like the server.
+        Object.values(load).forEach(l => { l.hours = Math.round(l.hours * 10) / 10; });
         return load;
     }
 
@@ -118,7 +151,7 @@
         return 'ok';
     }
 
-    /** Median weekly hours across active staff — the reference the bands are cut from. */
+    /** Median semester hours across active staff — the reference the bands are cut from. */
     function medianLoad(load) {
         return median(Object.values(load).filter(l => l.active).map(l => l.hours));
     }
@@ -126,11 +159,11 @@
     /**
      * Why this person may not take this course, or '' if they may. The one
      * rule behind both the drawer's disabled buttons and assign()'s guard, so
-     * the two cannot disagree. A timetable-clash check belongs here too once
-     * sessions are modelled. Advisory only — the server must re-check.
+     * the two cannot disagree. The same order as CourseWorkloadModel::
+     * blockReason(). Advisory only — the server re-checks.
      */
     function blockReason(l, c, med) {
-        if (c.has_sessions === false) return 'Course has no timetable sessions';
+        if (!c.type) return 'Choose the course’s type first';
         if (!l.active) return 'Inactive';
         if (l.paused) return 'Temporarily paused';
         if (med && l.hours + (Number(c.hours) || 0) >= med * BAND.overload) return 'Would be overloaded';
@@ -143,8 +176,10 @@
         if (c.instructors.length < c.target) {
             out.push('Needs ' + (c.target - c.instructors.length) + ' more (' + c.instructors.length + ' of ' + c.target + ')');
         }
-        if (c.has_sessions === false) {
-            out.push('No timetable sessions this semester');
+        if (!c.type) {
+            out.push('Type not set');
+        } else if (c.type === 'assignment_marking' && c.students === null) {
+            out.push('Number of students not entered');
         }
         c.instructors.forEach(code => {
             const s = staffByCode[code];
@@ -166,11 +201,12 @@
         return courses.filter(c => {
             if (state.year !== 'all' && String(c.year) !== state.year) return false;
             if (state.program !== 'all' && c.program !== state.program) return false;
-            if (state.sessionType !== 'all' && c.session_type !== state.sessionType) return false;
+            if (state.type === 'none' && c.type) return false;
+            if (state.type !== 'all' && state.type !== 'none' && c.type !== state.type) return false;
             if (state.staff && !c.instructors.includes(state.staff)) return false;
             if (q) {
-                const hay = (c.code + ' ' + c.name + ' ' + c.lecturer + ' ' + c.lecturer_name + ' ' +
-                    c.program + ' ' + typeLabel(c.session_type) + ' ' + c.instructors.join(' ')).toLowerCase();
+                const hay = (c.code + ' ' + c.name + ' ' + c.lecturers.join(' ') + ' ' + c.lecturer_name + ' ' +
+                    c.program + ' ' + typeLabel(c.type) + ' ' + c.instructors.join(' ') + ' ' + c.tal).toLowerCase();
                 if (!hay.includes(q)) return false;
             }
             return true;
@@ -191,7 +227,7 @@
                 ${codeBadge(l.code, 'staff')}
                 <span class="wm-cand-id">
                     <span class="wm-cand-name">${esc(l.name)}</span>
-                    <span class="wm-cand-meta">${l.courses} course${l.courses === 1 ? '' : 's'} · ${l.hours}h/week${opts.reason ? ' · <b>' + esc(opts.reason) + '</b>' : ''}</span>
+                    <span class="wm-cand-meta">${l.courses} task${l.courses === 1 ? '' : 's'} · ${hrs(l.hours)}/sem${opts.reason ? ' · <b>' + esc(opts.reason) + '</b>' : ''}</span>
                 </span>
                 <span class="wm-cand-band band-${band}" title="${esc(BAND_LABEL[band])}"></span>
                 ${opts.action || ''}
@@ -216,7 +252,7 @@
         const q = el('wmLoadSearch').value.trim().toLowerCase();
         const all = Object.values(load);
 
-        el('wmLoadSub').textContent = all.length + ' staff · median ' + med.toFixed(1) + 'h/week';
+        el('wmLoadSub').textContent = all.length + ' staff · median ' + hrs(med) + ' a semester';
 
         const rows = all
             .filter(l => loadBand === 'all' || bandFor(l.hours, med) === loadBand)
@@ -235,16 +271,54 @@
         }).join('') || '<p class="dir-empty">No staff match.</p>';
     }
 
+    /** A number cell: muted, with a tooltip, when the value is the timetable's default. */
+    function numCell(value, isDefault, unit) {
+        const text = value === null || value === undefined ? '—' : esc(value) + (unit || '');
+        return isDefault
+            ? `<td class="wm-num wm-default" title="From the timetable">${text}</td>`
+            : `<td class="wm-num">${text}</td>`;
+    }
+
+    /** All of a course's lecturers in charge, as badges ("HND/NNE" in the sheet). */
+    function lecturerBadges(c) {
+        if (!c.lecturers.length) return '<span class="wm-none">—</span>';
+        return c.lecturers.map(code => codeBadge(code, 'lecturer', { title: code === c.lecturer ? c.lecturer_name : code })).join(' ');
+    }
+
+    /**
+     * The Type cell. The Coordinator gets a dropdown that saves on change;
+     * its first option is "use the timetable" (sends null). The In-Charge
+     * gets the label.
+     */
+    function typeCell(c) {
+        if (!canEdit) {
+            return `<span class="wm-duty-type">${esc(typeLabel(c.type))}</span>` +
+                (c.type_is_default ? '<span class="wm-hours-note">from timetable</span>' : '');
+        }
+        const first = c.type_is_default
+            ? `${typeLabel(c.type)} (timetable)`
+            : 'Use timetable';
+        const options = Object.keys(TYPES).map(k =>
+            `<option value="${esc(k)}"${!c.type_is_default && c.type === k ? ' selected' : ''}>${esc(TYPES[k])}</option>`).join('');
+        return `
+            <select class="wm-type-select${c.type ? '' : ' is-unset'}" data-type-course="${esc(c._id)}" aria-label="Type of ${esc(c.code)}">
+                <option value=""${c.type_is_default ? ' selected' : ''}>${esc(first)}</option>
+                ${options}
+            </select>`;
+    }
+
+    /** View 1, the "Workload" sheet: type and instructors per course. */
     function renderCourseView(list, load, med) {
         el('wmThead').innerHTML = `
             <tr>
                 <th style="width:120px;">Course</th>
                 <th style="min-width:190px;">Title</th>
-                <th style="width:120px;">Scope</th>
-                <th style="width:150px;">Lecturer in-charge</th>
-                <th style="width:150px;">Session type</th>
-                <th style="min-width:300px;">Assigned staff</th>
-                <th style="width:120px;text-align:right;">Status</th>
+                <th style="width:110px;">Scope</th>
+                <th style="width:130px;">Lecturer in-charge</th>
+                <th style="width:220px;">Type</th>
+                <th style="min-width:280px;">Assigned staff</th>
+                <th style="width:100px;" class="wm-num">Hours each</th>
+                <th style="width:100px;text-align:right;">Status</th>
             </tr>`;
 
         el('wmTbody').innerHTML = list.map(c => {
@@ -259,7 +333,7 @@
                 // "Check" (issuesFor), so the chip itself stays plain.
                 const why = !s ? 'not on the roster' : !s.active ? 'inactive' : s.paused ? 'temporarily paused' : '';
                 return codeBadge(code, 'staff', {
-                    title: (s ? s.name : code) + (l ? ' — ' + l.hours + 'h/week' : '') + (note ? ' · ' + note : '') + (why ? ' · ' + why : ''),
+                    title: (s ? s.name : code) + (l ? ' — ' + hrs(l.hours) + ' this semester' : '') + (note ? ' · ' + note : '') + (why ? ' · ' + why : ''),
                     inner: (canEdit ? `<button type="button" class="wm-chip-x" data-remove="${esc(c._id)}|${esc(code)}" title="Remove ${esc(code)}" aria-label="Remove ${esc(code)}">&times;</button>` : ''),
                 });
             }).join('');
@@ -274,17 +348,15 @@
                             <span class="wm-year-pill">${esc(yearLabel(c.year))}</span>
                         </div>
                     </td>
-                    <td>${codeBadge(c.lecturer, 'lecturer', { title: c.lecturer_name })}</td>
-                    <td>
-                        <span class="wm-duty-type">${esc(typeLabel(c.session_type))}</span>
-                        <span class="wm-hours-note">${esc(c.hours)}h/wk</span>
-                    </td>
+                    <td>${lecturerBadges(c)}</td>
+                    <td>${typeCell(c)}</td>
                     <td>
                         <div class="wm-instructors-list">
                             ${chips || '<span class="wm-none">None assigned</span>'}
                             ${canEdit ? `<button type="button" class="wm-add-chip" data-add="${esc(c._id)}" title="Assign staff to ${esc(c.code)}"><i class="fa-solid fa-plus"></i></button>` : ''}
                         </div>
                     </td>
+                    <td class="wm-num">${c.type ? `<strong>${hrs(c.hours)}</strong>` : '<span class="wm-none">—</span>'}</td>
                     <td style="text-align:right;">
                         ${issues.length
                             ? `<span class="pill pill-danger" title="${esc(issues.join(' · '))}">${short ? esc(c.instructors.length + '/' + c.target) : 'Check'}</span>`
@@ -294,29 +366,81 @@
         }).join('');
     }
 
+    /** View 2, the "Course Workload" sheet: the figures each course's hours come from. */
+    function renderHoursView(list) {
+        el('wmThead').innerHTML = `
+            <tr>
+                <th style="width:120px;">Course</th>
+                <th style="width:130px;">Lecturer in-charge</th>
+                <th style="width:150px;">Type</th>
+                <th class="wm-num" title="Lecture hours a week">Lecture h/wk</th>
+                <th class="wm-num" title="Lecture hours in the semester (15 weeks)">Lecture h/sem</th>
+                <th class="wm-num" title="Coursework hours a week (labs, practicals, tutorials)">Coursework h/wk</th>
+                <th class="wm-num" title="Coursework hours in the semester (15 weeks)">Coursework h/sem</th>
+                <th class="wm-num">Students</th>
+                <th class="wm-num" title="Assignment marking hours in the semester: 2 per 30 students">Marking h/sem</th>
+                <th style="width:120px;">TAL/TI (share)</th>
+                <th class="wm-num" title="The TAL/TI lecturer's semester hours: lecture + 2 h preparation, times their share">TAL h/sem</th>
+            </tr>`;
+
+        // The pencil sits next to the course code, in the first column, which
+        // stays in view while this wide table scrolls sideways.
+        el('wmTbody').innerHTML = list.map(c => `
+            <tr class="wm-data-row" data-course="${esc(c._id)}">
+                <td>
+                    <span class="wm-course-edit">
+                        ${codeBadge(c.code, 'course', { title: c.name })}
+                        ${canEdit ? `<button type="button" class="wm-edit-btn" data-hours="${esc(c._id)}" title="Edit ${esc(c.code)}'s hours" aria-label="Edit ${esc(c.code)}'s hours"><i class="fa-solid fa-pen"></i></button>` : ''}
+                    </span>
+                </td>
+                <td>${lecturerBadges(c)}</td>
+                <td>
+                    <span class="wm-duty-type">${esc(typeLabel(c.type))}</span>
+                    ${c.type ? `<span class="wm-hours-note">${hrs(c.hours)} each</span>` : ''}
+                </td>
+                ${numCell(c.lecture_hours, c.lecture_hours_is_default)}
+                <td class="wm-num">${esc(c.lecture_sem)}</td>
+                ${numCell(c.coursework_hours, c.coursework_hours_is_default)}
+                <td class="wm-num">${esc(c.coursework_sem)}</td>
+                ${c.students === null
+                    ? '<td class="wm-num wm-default" title="Not entered">—</td>'
+                    : `<td class="wm-num">${esc(c.students)}</td>`}
+                <td class="wm-num">${esc(c.marking_sem)}</td>
+                <td>${c.tal
+                    ? codeBadge(c.tal, 'staff', { title: c.tal_name }) + ` <span class="wm-hours-note">${esc(c.tal_share)}</span>`
+                    : '<span class="wm-none">—</span>'}</td>
+                <td class="wm-num">${c.tal ? hrs(c.tal_hours) : '<span class="wm-none">—</span>'}</td>
+            </tr>`).join('');
+    }
+
+    /** View 3, the "Workload Allocation" sheet: one row per person. */
     function renderStaffView(list, load, med) {
-        // Invert the visible courses into one row per staff member. This is the
-        // reading the spreadsheet cannot produce — it only has the course axis.
+        // Invert the visible courses into one row per staff member: the
+        // courses they instruct, plus the ones they lecture as TAL.
         const byStaff = {};
-        Object.values(load).forEach(l => { byStaff[l.code] = { load: l, rows: [] }; });
+        Object.values(load).forEach(l => { byStaff[l.code] = { load: l, rows: [], tal: [] }; });
         list.forEach(c => {
             c.instructors.forEach(code => {
                 if (byStaff[code]) byStaff[code].rows.push(c);
             });
+            if (c.tal && byStaff[c.tal]) byStaff[c.tal].tal.push(c);
         });
 
         const q = state.search.trim().toLowerCase();
         const rows = Object.values(byStaff)
-            .filter(x => x.rows.length > 0 || (!q && state.staff === null))
+            .filter(x => x.rows.length + x.tal.length > 0 || (!q && state.staff === null))
             .filter(x => !state.staff || x.load.code === state.staff)
-            .sort((a, b) => b.load.hours - a.load.hours);
+            .sort((a, b) => b.load.hours - a.load.hours || a.load.code.localeCompare(b.load.code));
 
+        const columns = Object.keys(LOAD_COLUMNS);
         el('wmThead').innerHTML = `
             <tr>
                 <th style="width:190px;">Staff member</th>
-                <th style="width:120px;">Load</th>
+                ${columns.map(k => `<th class="wm-num" title="Hours a semester (number of courses)">${esc(LOAD_COLUMNS[k])}</th>`).join('')}
+                <th class="wm-num">Total</th>
+                <th class="wm-num">Tasks</th>
                 <th style="width:110px;">Status</th>
-                <th style="min-width:380px;">Allocated to</th>
+                <th style="min-width:260px;">Allocated to</th>
             </tr>`;
 
         el('wmTbody').innerHTML = rows.map(x => {
@@ -329,6 +453,22 @@
                 : band === 'under' ? '<span class="pill pill-muted">Under-used</span>'
                 : '<span class="pill pill-active">Balanced</span>';
 
+            // "90 (3)" per column, or a dash when they have none of that type.
+            const cells = columns.map(k => {
+                const t = l.by_type[k];
+                return t.count
+                    ? `<td class="wm-num">${esc(Math.round(t.hours * 10) / 10)} <span class="wm-count">(${t.count})</span></td>`
+                    : '<td class="wm-num"><span class="wm-none">—</span></td>';
+            }).join('');
+            const notSet = l.by_type.not_set.count;
+
+            const chips = x.rows.map(c => codeBadge(c.code, 'course', {
+                title: c.name + ' — ' + typeLabel(c.type) + ', ' + hrs(c.hours),
+                inner: canEdit ? `<button type="button" class="wm-chip-x" data-remove="${esc(c._id)}|${esc(l.code)}" title="Remove from ${esc(c.code)}" aria-label="Remove from ${esc(c.code)}">&times;</button>` : '',
+            })).concat(x.tal.map(c => codeBadge(c.code, 'course', {
+                title: c.name + ' — TAL/TI lecturer, ' + hrs(c.tal_hours) + ' (change it under Course hours)',
+            }))).join('');
+
             return `
                 <tr class="wm-data-row">
                     <td>
@@ -337,19 +477,13 @@
                             <span class="wm-staff-name">${esc(l.name)}</span>
                         </div>
                     </td>
-                    <td>
-                        <div class="wm-staff-load band-${band}">
-                            <strong>${l.hours}h</strong>
-                            <span>${l.courses} course${l.courses === 1 ? '' : 's'}</span>
-                        </div>
-                    </td>
+                    ${cells}
+                    <td class="wm-num"><strong class="wm-staff-load band-${band}">${hrs(l.hours)}</strong></td>
+                    <td class="wm-num"${notSet ? ` title="${notSet} on a course with no type yet"` : ''}>${l.courses}</td>
                     <td>${status}</td>
                     <td>
                         <div class="wm-instructors-list">
-                            ${x.rows.map(c => codeBadge(c.code, 'course', {
-                                title: c.name + ' — ' + typeLabel(c.session_type) + ', ' + c.hours + 'h/week',
-                                inner: canEdit ? `<button type="button" class="wm-chip-x" data-remove="${esc(c._id)}|${esc(l.code)}" title="Remove from ${esc(c.code)}" aria-label="Remove from ${esc(c.code)}">&times;</button>` : '',
-                            })).join('') || '<span class="wm-none">No allocations</span>'}
+                            ${chips || '<span class="wm-none">No allocations</span>'}
                         </div>
                     </td>
                 </tr>`;
@@ -366,21 +500,26 @@
         renderStaffFilter();
         if (openDrawerId === 'wmLoadDrawer') renderLoadDrawer();
 
-        let count;
+        let count, total, noun;
         if (state.view === 'staff') {
             count = renderStaffView(list, load, med);
+            total = Object.keys(load).length;
+            noun = 'staff';
         } else {
-            renderCourseView(list, load, med);
+            if (state.view === 'hours') renderHoursView(list);
+            else renderCourseView(list, load, med);
             count = list.length;
+            total = courses.length;
+            noun = 'courses';
         }
 
         el('wmEmpty').hidden = count > 0;
         const filtered = state.search || state.year !== 'all' || state.program !== 'all' ||
-            state.sessionType !== 'all' || state.staff;
+            state.type !== 'all' || state.staff;
         el('wmClearFilters').hidden = !filtered;
         el('wmResultCount').textContent = filtered
-            ? `Showing ${count} of ${courses.length} allocations`
-            : `${courses.length} allocations`;
+            ? `Showing ${count} of ${total} ${noun}`
+            : `${total} ${noun}`;
 
         if (state.staff) {
             el('wmResultCount').textContent += ' · filtered to ' + state.staff;
@@ -388,8 +527,9 @@
     }
 
     // ------------------------------------------------------------- mutations
-    // Everything that changes an allocation goes through these three, so there
-    // is exactly one place for the request and its failure handling. Each one:
+    // Everything that changes the matrix goes through these functions, so
+    // there is exactly one place for each request and its failure handling.
+    // Each one:
     //   1. checks in the browser first (instant feedback, no request wasted),
     //   2. sends the change and waits,
     //   3. only on success changes `courses`, tells History, redraws, toasts;
@@ -490,6 +630,59 @@
             .finally(() => pending.delete(key));
     }
 
+    /**
+     * Copies the server's fresh row over ours. setType() and saveHours()
+     * answer with the whole row, hours already worked out, so the page never
+     * has to repeat the formulas to show the new numbers. _id is kept.
+     */
+    function replaceRow(c, fresh) {
+        Object.assign(c, fresh);
+    }
+
+    /**
+     * Changes a course's type (the P/T/AM dropdown). `type` is one of the
+     * TYPES keys, or null to go back to what the timetable gives. On a
+     * refusal the table is redrawn, which puts the dropdown back.
+     */
+    function setType(courseId, type) {
+        const c = courses.find(x => x._id === courseId);
+        if (!c) return Promise.resolve(false);
+        const key = courseId + '|type';
+        if (pending.has(key)) return Promise.resolve(false);
+        pending.add(key);
+
+        return sendJson('PUT', '/workload/courses/' + encodeURIComponent(c.code) + '/type', { type: type })
+            .then(res => {
+                replaceRow(c, res.course);
+                render();
+                toast(c.code + ' is now ' + typeLabel(c.type) + (c.type_is_default ? ' (from the timetable)' : ''));
+                return true;
+            })
+            .catch(err => { toast(err.message, 'warning'); render(); return false; })
+            .finally(() => pending.delete(key));
+    }
+
+    /**
+     * Saves the Course hours editor: all five figures at once (`body` is
+     * exactly what PUT /workload/courses/{code}/hours takes; null = default).
+     * Rejects with the server's message, which the editor shows.
+     */
+    function saveHours(courseId, body) {
+        const c = courses.find(x => x._id === courseId);
+        if (!c) return Promise.reject(new Error('That course is no longer on the page.'));
+        const key = courseId + '|hours';
+        if (pending.has(key)) return Promise.reject(new Error('Still saving…'));
+        pending.add(key);
+
+        return sendJson('PUT', '/workload/courses/' + encodeURIComponent(c.code) + '/hours', body)
+            .then(res => {
+                replaceRow(c, res.course);
+                render();
+                toast(c.code + '’s hours saved');
+            })
+            .finally(() => pending.delete(key));
+    }
+
     /** Tells the History tab (js/workload_history.js) about a course change. */
     function announce(c, code, how) {
         document.dispatchEvent(new CustomEvent('wm:changed', { detail: {
@@ -501,7 +694,7 @@
             course_name: c.name,
             lecturer: c.lecturer,
             lecturer_name: c.lecturer_name,
-            title: typeLabel(c.session_type),
+            title: typeLabel(c.type),
             slots: [],
             how,
             note: 'this session',
@@ -565,8 +758,8 @@
         const med = medianLoad(load);
         const q = el('wmDrawerSearch').value.trim().toLowerCase();
 
-        el('wmDrawerSub').textContent = typeLabel(c.session_type) + ' · ' +
-            c.instructors.length + ' of ' + c.target + ' assigned · ' + c.hours + 'h per person';
+        el('wmDrawerSub').textContent = typeLabel(c.type) + ' · ' +
+            c.instructors.length + ' of ' + c.target + ' assigned · ' + (c.type ? hrs(c.hours) + ' per person' : 'choose a type first');
 
         // Lightest first — the fair pick is the top of the list, which is the
         // same rule the Duty Scheduler's allocator uses.
@@ -616,7 +809,9 @@
     //     more person, the course missing the most going first. The person is
     //     the one with the lowest projected hours who may join: active, not
     //     paused, not already on it, and not overloaded once they take it
-    //     (blockReason(), the rule the server enforces too). Rounds stop when
+    //     (blockReason(), the rule the server enforces too). Only courses
+    //     with a type take part: without one, their hours are unknown, so
+    //     they are listed as "set a type first" instead. Rounds stop when
     //     every course is full or nobody can be added any more; a course still
     //     short is reported with the reason.
     //  2. Even out. Then, while someone is heavy or overloaded, one of their
@@ -633,7 +828,7 @@
     //
     // Nothing here saves anything: each suggestion's Apply calls assign() or
     // move(), and the server re-checks it.
-    let plan = { steps: [], unfilled: [] };
+    let plan = { steps: [], unfilled: [], untyped: [] };
 
     function suggestPlan() {
         const proj = {};                       // code -> projected load entry
@@ -649,7 +844,7 @@
         while (addedThisRound) {
             addedThisRound = false;
             const short = courses
-                .filter(c => c.has_sessions && missing(c) > 0)
+                .filter(c => c.type && missing(c) > 0)
                 .sort((a, b) => missing(b) - missing(a) || a.code.localeCompare(b.code));
             short.forEach(c => {
                 const med = medianLoad(proj);
@@ -665,8 +860,11 @@
             });
         }
         const unfilled = courses
-            .filter(c => c.has_sessions && missing(c) > 0)
+            .filter(c => c.type && missing(c) > 0)
             .map(c => ({ course: c._id, missing: missing(c) }));
+        const untyped = courses
+            .filter(c => !c.type && missing(c) > 0)
+            .map(c => c._id);
 
         // 2. Even out.
         for (let moves = 0; moves < 6; moves++) {
@@ -679,7 +877,7 @@
             for (const from of heavy) {
                 // Only a course they are really on today (not one a fill just
                 // suggested), so the move can be applied as it stands.
-                const theirs = courses.filter(c => c.has_sessions && c.instructors.includes(from.code) && onCourse[c._id].has(from.code));
+                const theirs = courses.filter(c => c.type && c.instructors.includes(from.code) && onCourse[c._id].has(from.code));
                 for (const c of theirs) {
                     const to = usable
                         .filter(l => !onCourse[c._id].has(l.code) && blockReason(l, c, med) === '' &&
@@ -698,7 +896,7 @@
             found.to.hours += found.c.hours;
         }
 
-        return { steps, unfilled };
+        return { steps, unfilled, untyped };
     }
 
     /** Draws the suggestions into the drawer, with one Apply per step. */
@@ -716,7 +914,7 @@
                 <div class="wm-balance-row">
                     <div class="wm-balance-course">
                         ${codeBadge(c.code, 'course', { title: c.name })}
-                        <span class="wm-balance-type">${esc(typeLabel(c.session_type))} · ${esc(c.hours)}h</span>
+                        <span class="wm-balance-type">${esc(typeLabel(c.type))} · ${hrs(c.hours)}</span>
                     </div>
                     <div class="wm-balance-move">${who}</div>
                     <button type="button" class="btn-secondary-sm" data-apply-step="${i}">Apply</button>
@@ -728,7 +926,9 @@
         const notes = plan.unfilled.map(u => {
             const c = byId(u.course);
             return `<p class="wm-balance-note">${esc(c.code)} still needs ${esc(u.missing)} more: everyone left is already on it, paused, inactive, or would be overloaded.</p>`;
-        }).join('');
+        }).join('') + (plan.untyped.length
+            ? `<p class="wm-balance-note">Set a type first: ${plan.untyped.map(id => esc(byId(id).code)).join(', ')}. Without one, their hours are not known, so nobody is suggested.</p>`
+            : '');
 
         el('wmBalanceBody').innerHTML = (plan.steps.length || notes) ? `
             <p class="wm-balance-intro">Nothing is saved until you press Apply. Each one is checked again by the server.</p>
@@ -748,6 +948,114 @@
         return st.kind === 'fill' ? assign(st.course, st.to) : move(st.course, st.from, st.to);
     }
 
+    // --------------------------------------------------- course hours editor
+    // The "Course Workload" figures for one course, in a side drawer
+    // (Coordinator only; the markup is only on the page when canEdit). An
+    // EMPTY box means "use the default": the timetable's hours, or students
+    // not entered. The preview under the form repeats the server's formulas
+    // with DATA.formula's numbers, so the result shows while typing; Save
+    // sends the five values and the row is redrawn from the server's answer.
+    let hoursCourse = null;
+
+    /**
+     * The semester figures for row `r`. The SAME formulas as
+     * CourseWorkloadModel::hoursFor() / talHours() / markingHours(), used
+     * only for this preview: the saved numbers always come from the server.
+     */
+    function previewFigures(r) {
+        const round1 = n => Math.round(n * 10) / 10;
+        const marking = Math.round((r.students || 0) / F.studentsPerBatch * F.hoursPerBatch);
+        const each = {
+            practicals:         F.weeks * r.coursework_hours,
+            tutorials:          F.weeks * r.coursework_hours * F.tutorialFactor,
+            assignment_marking: marking,
+            coord_lecture:      F.weeks * r.lecture_hours,
+            coord_projects:     F.weeks * r.lecture_hours,
+        }[r.type];
+        return {
+            lecture_sem:    round1(F.weeks * r.lecture_hours),
+            coursework_sem: round1(F.weeks * r.coursework_hours),
+            marking_sem:    marking,
+            hours:          each === undefined ? 0 : round1(each),
+            tal_hours:      r.tal && r.tal_share ? round1(F.weeks * r.lecture_hours * F.lectureFactor * r.tal_share) : 0,
+        };
+    }
+
+    /** A box's value: null when it is empty, else the number in it (NaN if it is not one). */
+    function boxValue(id) {
+        const v = el(id).value.trim();
+        return v === '' ? null : Number(v);
+    }
+
+    function openHours(courseId) {
+        const c = courses.find(x => x._id === courseId);
+        if (!c) return;
+        hoursCourse = c;
+        el('wmHoursSub').textContent = c.code + ' — ' + c.name + ' · ' + typeLabel(c.type);
+
+        // A box shows the saved value, or stays empty when the default applies.
+        el('wmHoursLecture').value = c.lecture_hours_is_default ? '' : c.lecture_hours;
+        el('wmHoursCoursework').value = c.coursework_hours_is_default ? '' : c.coursework_hours;
+        el('wmHoursStudents').value = c.students === null ? '' : c.students;
+        el('wmHoursLecture').placeholder = String(c.timetable_lecture_hours);
+        el('wmHoursCoursework').placeholder = String(c.timetable_coursework_hours);
+        el('wmHoursLectureHint').textContent = 'Leave empty to use the timetable: ' + hrs(c.timetable_lecture_hours) + ' a week.';
+        el('wmHoursCourseworkHint').textContent = 'Labs, practicals and tutorials. Leave empty to use the timetable: ' +
+            hrs(c.timetable_coursework_hours) + ' a week.';
+
+        // TAL: "None", then every active junior. The current TAL stays listed
+        // even if they are no longer active, so the form shows what is saved.
+        const people = DATA.staff.filter(s => s.active || s.code === c.tal);
+        el('wmHoursTal').innerHTML = '<option value="">None</option>' + people.map(s =>
+            `<option value="${esc(s.code)}"${s.code === c.tal ? ' selected' : ''}>${esc(s.code + ' — ' + s.name)}${s.paused ? ' (paused)' : ''}</option>`).join('');
+        el('wmHoursShare').value = c.tal_share === null ? '' : c.tal_share;
+
+        el('wmHoursError').hidden = true;
+        renderHoursPreview();
+        el('wmHoursModal').hidden = false;
+        el('wmHoursLecture').focus();
+    }
+
+    function closeHours() {
+        el('wmHoursModal').hidden = true;
+        hoursCourse = null;
+    }
+
+    /** Redraws the preview from what is in the boxes right now. */
+    function renderHoursPreview() {
+        const c = hoursCourse;
+        if (!c) return;
+        const tal = el('wmHoursTal').value;
+        el('wmHoursShareRow').hidden = tal === '';
+
+        const lecture = boxValue('wmHoursLecture');
+        const coursework = boxValue('wmHoursCoursework');
+        const r = {
+            type: c.type,
+            lecture_hours: lecture === null ? c.timetable_lecture_hours : lecture,
+            coursework_hours: coursework === null ? c.timetable_coursework_hours : coursework,
+            students: boxValue('wmHoursStudents'),
+            tal: tal,
+            tal_share: tal === '' ? null : boxValue('wmHoursShare'),
+        };
+        const numbers = [r.lecture_hours, r.coursework_hours, r.students, r.tal_share];
+        if (numbers.some(n => n !== null && !Number.isFinite(n))) {
+            el('wmHoursPreview').innerHTML = '<p class="wm-hours-hint">Fix the numbers above to see the result.</p>';
+            return;
+        }
+
+        const f = previewFigures(r);
+        el('wmHoursPreview').innerHTML = `
+            <p class="wm-hours-preview-title">This semester (${esc(F.weeks)} weeks)</p>
+            <dl>
+                <dt>Lecture hours</dt><dd>${hrs(f.lecture_sem)}</dd>
+                <dt>Coursework hours</dt><dd>${hrs(f.coursework_sem)}</dd>
+                <dt>Marking hours</dt><dd>${hrs(f.marking_sem)}</dd>
+                <dt>Each instructor (${esc(typeLabel(c.type))})</dt><dd>${c.type ? hrs(f.hours) : '—'}</dd>
+                ${tal ? `<dt>${esc(tal)} as TAL/TI</dt><dd>${hrs(f.tal_hours)}</dd>` : ''}
+            </dl>`;
+    }
+
     // ----------------------------------------------------------------- wiring
     el('wmViewSeg').addEventListener('click', e => {
         const btn = e.target.closest('[data-view]');
@@ -760,14 +1068,14 @@
     el('wmSearch').addEventListener('input', e => { state.search = e.target.value; render(); });
     el('wmYear').addEventListener('change', e => { state.year = e.target.value; render(); });
     el('wmProgram').addEventListener('change', e => { state.program = e.target.value; render(); });
-    el('wmSessionType').addEventListener('change', e => { state.sessionType = e.target.value; render(); });
+    el('wmType').addEventListener('change', e => { state.type = e.target.value; render(); });
 
     el('wmClearFilters').addEventListener('click', () => {
-        Object.assign(state, { search: '', year: 'all', program: 'all', sessionType: 'all', staff: null });
+        Object.assign(state, { search: '', year: 'all', program: 'all', type: 'all', staff: null });
         el('wmSearch').value = '';
         el('wmYear').value = 'all';
         el('wmProgram').value = 'all';
-        el('wmSessionType').value = 'all';
+        el('wmType').value = 'all';
         render();
     });
 
@@ -799,7 +1107,18 @@
             return;
         }
         const add = e.target.closest('[data-add]');
-        if (add) openDrawer(add.dataset.add);
+        if (add) { openDrawer(add.dataset.add); return; }
+        const edit = e.target.closest('[data-hours]');
+        if (edit) openHours(edit.dataset.hours);
+    });
+
+    // The Type dropdown in the By course view saves as soon as it changes.
+    // Its first option ("… (timetable)" / "Use timetable") has the value "",
+    // which means null: back to what the timetable gives.
+    el('wmTbody').addEventListener('change', e => {
+        const sel = e.target.closest('[data-type-course]');
+        if (!sel) return;
+        setType(sel.dataset.typeCourse, sel.value === '' ? null : sel.value);
     });
 
     el('wmDrawerBody').addEventListener('click', e => {
@@ -878,9 +1197,51 @@
         });
     }
 
+    // Course hours editor (on the page only for the Coordinator).
+    const hoursModal = el('wmHoursModal');
+    if (hoursModal) {
+        el('wmHoursForm').addEventListener('input', renderHoursPreview);
+        el('wmHoursClose').addEventListener('click', closeHours);
+        el('wmHoursCancel').addEventListener('click', closeHours);
+        hoursModal.addEventListener('click', e => { if (e.target === hoursModal) closeHours(); });
+
+        // Save (or Enter in a box): send all five values. An empty box is
+        // sent as null (the default). The server checks every value; its
+        // message is shown in the form and nothing changes on the page.
+        el('wmHoursForm').addEventListener('submit', e => {
+            e.preventDefault();
+            if (!hoursCourse) return;
+            const tal = el('wmHoursTal').value;
+            const body = {
+                lecture_hours:    boxValue('wmHoursLecture'),
+                coursework_hours: boxValue('wmHoursCoursework'),
+                students:         boxValue('wmHoursStudents'),
+                tal_code:         tal === '' ? null : tal,
+                tal_share:        tal === '' ? null : boxValue('wmHoursShare'),
+            };
+            // NaN would turn into null in JSON (silently "use the default"),
+            // so a box that is not a number stops here.
+            if (Object.values(body).some(v => typeof v === 'number' && !Number.isFinite(v))) {
+                el('wmHoursError').textContent = 'Enter numbers only, or leave a box empty for the default.';
+                el('wmHoursError').hidden = false;
+                return;
+            }
+            el('wmHoursSave').disabled = true;
+            el('wmHoursError').hidden = true;
+            saveHours(hoursCourse._id, body)
+                .then(closeHours)
+                .catch(err => {
+                    el('wmHoursError').textContent = err.message;
+                    el('wmHoursError').hidden = false;
+                })
+                .finally(() => { el('wmHoursSave').disabled = false; });
+        });
+    }
+
     document.addEventListener('keydown', e => {
         if (e.key !== 'Escape') return;
         if (openDrawerId !== null) closeDrawers();
+        else if (hoursModal && !hoursModal.hidden) closeHours();
         else if (balanceBtn && !el('wmBalanceModal').hidden) el('wmBalanceModal').hidden = true;
     });
 

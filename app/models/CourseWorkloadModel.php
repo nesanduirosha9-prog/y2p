@@ -8,36 +8,50 @@ use PDO;
 use PDOException;
 
 // CourseWorkloadModel: the Coordinator's semester allocation matrix
-// (Workload → Courses).
+// (Workload → Courses). It follows the department's workload spreadsheet:
+//   "Workload" sheet             one row per course: its type (P/T/AM) and
+//                                who instructs it
+//   "Course Workload" sheet      per course: lecture and coursework hours a
+//                                week, students, the TAL/TI lecturer
+//   "Workload Allocation" sheet  per person: hours and count per type, total
 //
-// One matrix row per COURSE. The rows are not stored: they come from the
-// Timetable Officer's timetable_sessions (005). A course is a row when it has
-// sessions this semester, and from those sessions come:
-//   session type   its Practical, Lab or Tutorial sessions (a course has only
-//                  one of the three), or Lecture when it has none of them
-//   hours          the weekly hours of those sessions, per instructor
-// Stored here (Part 1's tables):
-//   course_support (040)        the target headcount, only when the
-//                               Coordinator changed it from DEFAULT_TARGET
+// One matrix row per COURSE of the current semester (every course in
+// `courses`, 003). Stored by Part 1:
+//   course_support (040)        the Coordinator's settings for a course: type,
+//                               target, weekly hours, students, TAL. Every
+//                               column is NULL until changed, and NULL means
+//                               "use the default" (mostly: the timetable)
 //   course_support_staff (041)  who is allocated to each course
 //   allocation_pauses (042)     who is temporarily paused
-// plus the lecturer rows of course_staff (read only).
+// plus, read only: the lecturer rows of course_staff and the sessions in
+// timetable_sessions.
 //
-// Reads (each returns exactly the shape the matching WorkloadPrototypeData
-// method returned, plus the new keys, so workload_matrix.js stays small):
+// HOURS are per person, for the whole semester, using the spreadsheet's own
+// formulas (hoursFor() and talHours() below, the ONLY place they live):
+//   Practicals              15 x coursework hours a week
+//   Tutorials               15 x coursework hours a week x 2 (preparation)
+//   Assignment Marking      students / 30 x 2, rounded
+//   Coordination (Lecture)  15 x lecture hours a week
+//   Coordination (Projects) 15 x lecture hours a week
+//   TAL/TI lecturer         15 x lecture hours a week x 3 (1 h lecture +
+//                           2 h preparation) x their share
+// Every instructor on a course gets the course's full hours; they are not
+// split between them (the same as the spreadsheet).
+//
+// Reads:
 //   roster()    the junior staff who can be allocated
-//   courses()   one row per course, with its session type, hours and target
-//   staffLoad() courses / hours / duties per person
+//   courses()   one row per course, with its settings, defaults and hours
+//   staffLoad() per person: tasks, hours (also per type), duties
 // staffLoad(), medianHours() and blockReason() are static and run no SQL:
 // plain arithmetic over what roster() and courses() returned, so the
 // controller re-checks an assignment with the SAME rules the browser used
 // (workload_matrix.js computeLoad() / medianLoad() / blockReason()).
 //
 // Writes (called by coordinator/AllocationsController, Coordinator only):
-//   assign() / unassign() / move()   who is on a course
-//   setTarget()                      a course's target headcount
-//   pause() / unpause()              allocation_pauses
-//   releaseStaff()                   for StaffModel::deactivate()
+//   assign() / unassign() / move()      who is on a course
+//   setType() / setTarget() / setHours() a course's settings
+//   pause() / unpause()                 allocation_pauses
+//   releaseStaff()                      for StaffModel::deactivate()
 // Every change to who is on a course, in one transaction:
 //   - course_support_staff is changed,
 //   - course_staff is kept in step (decision D2): being on a course makes
@@ -52,35 +66,65 @@ use PDOException;
 // methods only report whether the database change happened.
 class CourseWorkloadModel
 {
-    /** The matrix's "Session type" filter and labels. */
-    public const SESSION_TYPES = [
-        'practical' => 'Practical',
-        'lab'       => 'Lab',
-        'tutorial'  => 'Tutorial',
-        'lecture'   => 'Lecture',
+    /**
+     * The spreadsheet's P/T/AM dropdown: what the instructors on a course do.
+     * Key (as stored in course_support.support_type) => label on the page.
+     */
+    public const SUPPORT_TYPES = [
+        'practicals'         => 'Practicals',
+        'tutorials'          => 'Tutorials',
+        'assignment_marking' => 'Assignment Marking',
+        'coord_lecture'      => 'Coordination (Lecture)',
+        'coord_projects'     => 'Coordination (Projects)',
     ];
 
+    /** What a course with no type shows. */
+    public const NOT_SET = 'Not set';
+
     /**
-     * The three types instructors support. A course has sessions of only one
-     * of them: that rule belongs to the Timetable Officer's session form (Part
-     * 2), which should refuse a second one, not to this page. If the timetable
-     * ever holds more than one anyway, this order decides which the row shows.
+     * The columns of the "Workload Allocation" sheet, in its order: the TAL
+     * lectures first, then the five types. staffLoad()'s by_type uses these
+     * keys ('not_set' is added for a course whose type is not chosen yet).
      */
-    public const SUPPORT_TYPES = ['practical', 'lab', 'tutorial'];
+    public const LOAD_COLUMNS = [
+        'lectures'           => 'Lectures',
+        'practicals'         => 'Practicals',
+        'tutorials'          => 'Tutorials',
+        'assignment_marking' => 'Assignment Marking',
+        'coord_lecture'      => 'Coordination (Lecture)',
+        'coord_projects'     => 'Coordination (Projects)',
+    ];
+
+    // The numbers inside the spreadsheet's formulas, named so each formula
+    // reads like the sentence it stands for.
+    public const SEMESTER_WEEKS     = 15;  // teaching weeks in a semester
+    public const TUTORIAL_FACTOR    = 2;   // a tutorial hour counts double (preparation)
+    public const LECTURE_FACTOR     = 3;   // a lecture hour is 1 h teaching + 2 h preparation
+    public const STUDENTS_PER_BATCH = 30;  // marking is counted per 30 students ...
+    public const HOURS_PER_BATCH    = 2;   // ... at 2 hours each
 
     /**
      * How many instructors a course needs when the Coordinator has not set a
      * number for it. THE place to change the default: every course without a
-     * course_support row follows this value.
+     * target of its own follows this value.
      */
     public const DEFAULT_TARGET = 4;
 
     /**
-     * A person whose weekly hours would reach this multiple of the median is
-     * "overloaded" and cannot be given another course. MUST stay equal to
+     * A person whose semester hours would reach this multiple of the median
+     * is "overloaded" and cannot be given another course. MUST stay equal to
      * BAND.overload in app/public/js/workload_matrix.js: change both or neither.
      */
     public const OVERLOAD = 1.5;
+
+    /**
+     * The course_support columns setType() / setTarget() / setHours() may
+     * write. saveSettings() refuses any other name, because the names are
+     * put into the SQL text (values never are).
+     */
+    private const SETTING_COLUMNS = [
+        'support_type', 'target_staff', 'lecture_hours', 'coursework_hours', 'students', 'tal_code', 'tal_share',
+    ];
 
     /**
      * 1 or 2: the current semester. Reads the fixture calendar until Part 3's
@@ -92,20 +136,76 @@ class CourseWorkloadModel
         return str_ends_with($name, '2') ? 2 : 1;
     }
 
+    // ------------------------------------------------------------------
+    // Types and hours: the spreadsheet's rules
+    // ------------------------------------------------------------------
+
     /**
-     * A course's session type from the session types it has on the timetable,
-     * e.g. ['lecture', 'lab'] -> 'lab'. The first of SUPPORT_TYPES it has, or
-     * 'lecture' if it has none of them.
+     * The type a course gets when the Coordinator has not chosen one, from
+     * the session types it has on the timetable:
+     *   a lab or practical session  -> 'practicals'
+     *   else a tutorial session     -> 'tutorials'
+     *   else (lectures only, none)  -> null, "Not set": only the Coordinator
+     *                                  can tell marking from coordination
+     * e.g. ['lecture', 'lab'] -> 'practicals'.
      */
-    public static function pickSessionType(array $typesOnTimetable): string
+    public static function defaultType(array $sessionTypes): ?string
     {
-        foreach (self::SUPPORT_TYPES as $type) {
-            if (in_array($type, $typesOnTimetable, true)) {
-                return $type;
-            }
+        if (in_array('lab', $sessionTypes, true) || in_array('practical', $sessionTypes, true)) {
+            return 'practicals';
         }
-        return 'lecture';
+        if (in_array('tutorial', $sessionTypes, true)) {
+            return 'tutorials';
+        }
+        return null;
     }
+
+    /** 'practicals' -> 'Practicals', null -> 'Not set'. */
+    public static function typeLabel(?string $type): string
+    {
+        return $type === null ? self::NOT_SET : self::SUPPORT_TYPES[$type];
+    }
+
+    /** Marking hours for a semester: students / 30 x 2, rounded (the sheet's ROUND(K/30*2, 0)). */
+    public static function markingHours(int $students): float
+    {
+        return (float) round($students / self::STUDENTS_PER_BATCH * self::HOURS_PER_BATCH);
+    }
+
+    /**
+     * The hours ONE instructor on course row $c earns for the semester,
+     * from its type. A course with no type earns nothing yet.
+     */
+    public static function hoursFor(array $c): float
+    {
+        $weeks = self::SEMESTER_WEEKS;
+
+        $hours = match ($c['type']) {
+            'practicals'         => $weeks * $c['coursework_hours'],
+            'tutorials'          => $weeks * $c['coursework_hours'] * self::TUTORIAL_FACTOR,
+            'assignment_marking' => self::markingHours($c['students'] ?? 0),
+            'coord_lecture',
+            'coord_projects'     => $weeks * $c['lecture_hours'],
+            default              => 0.0,
+        };
+        return round($hours, 1);
+    }
+
+    /**
+     * The hours course row $c's TAL/TI lecturer earns for their share of the
+     * lectures: 15 x lecture hours a week x 3 x share. 0 if it has no TAL.
+     */
+    public static function talHours(array $c): float
+    {
+        if ($c['tal'] === '' || $c['tal_share'] === null) {
+            return 0.0;
+        }
+        return round(self::SEMESTER_WEEKS * $c['lecture_hours'] * self::LECTURE_FACTOR * $c['tal_share'], 1);
+    }
+
+    // ------------------------------------------------------------------
+    // Reads
+    // ------------------------------------------------------------------
 
     /**
      * Junior academic staff, one entry each:
@@ -143,46 +243,65 @@ class CourseWorkloadModel
 
     /**
      * Every matrix row of one semester, one per course:
-     *   ['code' => 'CS2201', 'name' => 'Data Structures & Algorithms', 'year' => 2,
-     *    'program' => 'CS', 'lecturer' => 'PRM', 'lecturer_name' => 'Prof. R. Munasinghe',
-     *    'session_type' => 'lab', 'hours' => 2.0, 'target' => 5, 'target_is_default' => false,
-     *    'has_sessions' => true,
+     *   ['code' => 'CS2201', 'name' => 'Data Structures & Algorithms', 'year' => 2, 'program' => 'CS',
+     *    'lecturer' => 'PRM', 'lecturer_name' => 'Prof. R. Munasinghe',      the first lecturer
+     *    'lecturers' => ['PRM'],                                              all of them ("A/B")
+     *    'type' => 'practicals', 'type_is_default' => true,                   null = Not set
+     *    'lecture_hours' => 2.0, 'lecture_hours_is_default' => true,          per week
+     *    'coursework_hours' => 2.0, 'coursework_hours_is_default' => false,   per week
+     *    'timetable_lecture_hours' => 2.0, 'timetable_coursework_hours' => 3.0,
+     *                           what the timetable gives, even when overridden
+     *                           (the hours editor shows it for an empty box)
+     *    'students' => 220,                                                   null = not entered
+     *    'tal' => '', 'tal_name' => '', 'tal_share' => null,                  the TAL/TI lecturer
+     *    'lecture_sem' => 30.0, 'coursework_sem' => 30.0, 'marking_sem' => 15.0,
+     *    'hours' => 30.0,       each instructor's semester hours (hoursFor)
+     *    'tal_hours' => 0.0,    the TAL's semester hours (talHours)
+     *    'target' => 5, 'target_is_default' => false, 'has_sessions' => true,
      *    'instructors' => ['MAB', 'MKO'], 'notes' => {'MAB': 'Lab Lead'}]
      *
-     * A course is a row when it has timetable sessions this semester. A course
-     * that has lost all its sessions but still has people allocated stays as
-     * a row too (has_sessions = false), so those allocations never become
-     * invisible; the page flags it.
+     * The *_is_default flags say the value came from the default (the
+     * timetable, or DEFAULT_TARGET), so the page can show it as such.
      *
-     * Three queries (the courses, their session hours, the people), joined
-     * up in PHP, so the number of queries does not grow with the rows.
+     * Four queries (the courses, their lecturers, their session hours, the
+     * people), joined up in PHP, so the number of queries does not grow with
+     * the rows.
      */
     public function courses(int $semester): array
     {
         $pdo = Database::getConnection();
 
-        // 1. The courses. "The lecturer" is the course's lecturer in
-        //    course_staff, the lowest code when a course has two.
+        // 1. Every course of the semester, with the Coordinator's settings
+        //    (all NULL when there is no course_support row) and the TAL's name.
         $stmt = $pdo->prepare(
             "SELECT c.code, c.title, c.year_of_study, c.department,
-                    l.code AS lecturer, l.name AS lecturer_name,
-                    sup.target_staff
+                    sup.support_type, sup.target_staff, sup.lecture_hours, sup.coursework_hours,
+                    sup.students, sup.tal_code, sup.tal_share, tal.name AS tal_name
              FROM courses c
              LEFT JOIN course_support sup ON sup.course_code = c.code
-             LEFT JOIN staff l ON l.code = (
-                 SELECT MIN(cs.staff_code) FROM course_staff cs
-                 WHERE cs.course_code = c.code AND cs.assignment_role = 'lecturer')
+             LEFT JOIN staff tal ON tal.code = sup.tal_code
              WHERE c.semester = :sem
-               AND (EXISTS (SELECT 1 FROM timetable_sessions t
-                            WHERE t.course_code = c.code AND t.semester = :sem2)
-                    OR EXISTS (SELECT 1 FROM course_support_staff ss
-                               WHERE ss.course_code = c.code))
              ORDER BY c.department, c.year_of_study, c.code"
         );
-        $stmt->execute(['sem' => $semester, 'sem2' => $semester]);
+        $stmt->execute(['sem' => $semester]);
         $courseRows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-        // 2. Weekly hours per course and session type. DISTINCT first, so a
+        // 2. The lecturers in charge, from course_staff, in code order.
+        $stmt = $pdo->prepare(
+            "SELECT cs.course_code, s.code, s.name
+             FROM course_staff cs
+             JOIN staff s   ON s.code = cs.staff_code
+             JOIN courses c ON c.code = cs.course_code
+             WHERE cs.assignment_role = 'lecturer' AND c.semester = :sem
+             ORDER BY cs.course_code, s.code"
+        );
+        $stmt->execute(['sem' => $semester]);
+        $lecturers = [];   // course code => [['code' => 'HND', 'name' => …], …]
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            $lecturers[$r['course_code']][] = ['code' => $r['code'], 'name' => $r['name']];
+        }
+
+        // 3. Weekly hours per course and session type. DISTINCT first, so a
         //    lab taught in two rooms at the same time counts once: an
         //    instructor attends one of the groups, not both.
         $stmt = $pdo->prepare(
@@ -192,38 +311,68 @@ class CourseWorkloadModel
              GROUP BY t.course_code, t.session_type"
         );
         $stmt->execute(['sem' => $semester]);
-        $hoursByType = [];   // course code => [session type => hours]
+        $hoursByType = [];   // course code => [session type => hours a week]
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
             $hoursByType[$r['course_code']][$r['session_type']] = (float) $r['hours'];
         }
 
-        $courses = [];   // course code => row, so step 3 can find each row
+        $courses = [];   // course code => row, so step 4 can find each row
         foreach ($courseRows as $r) {
-            $types = $hoursByType[$r['code']] ?? [];          // [] = no sessions any more
-            $type = self::pickSessionType(array_keys($types));
+            $code  = $r['code'];
+            $types = $hoursByType[$code] ?? [];       // [] = no sessions this semester
+            $lects = $lecturers[$code] ?? [];
 
-            $courses[$r['code']] = [
-                'code'              => $r['code'],
-                'name'              => $r['title'],
-                'year'              => (int) $r['year_of_study'],
-                'program'           => strtoupper($r['department']),
-                'lecturer'          => $r['lecturer'] ?? '',
-                'lecturer_name'     => $r['lecturer_name'] ?? '',
-                'session_type'      => $type,
-                // A number, not a string: the JS adds hours up, and "3" + 2
+            // What the timetable says, used for every setting left at NULL.
+            $timetableLecture    = $types['lecture'] ?? 0.0;
+            $timetableCoursework = ($types['lab'] ?? 0.0) + ($types['practical'] ?? 0.0) + ($types['tutorial'] ?? 0.0);
+
+            $row = [
+                'code'          => $code,
+                'name'          => $r['title'],
+                'year'          => (int) $r['year_of_study'],
+                'program'       => strtoupper($r['department']),
+                'lecturer'      => $lects[0]['code'] ?? '',
+                'lecturer_name' => $lects[0]['name'] ?? '',
+                'lecturers'     => array_column($lects, 'code'),
+
+                'type'            => $r['support_type'] ?? self::defaultType(array_keys($types)),
+                'type_is_default' => $r['support_type'] === null,
+
+                // Numbers, not strings: the JS adds hours up, and "3" + 2
                 // would concatenate.
-                'hours'             => $types[$type] ?? 0.0,
+                'lecture_hours'               => $r['lecture_hours'] === null ? $timetableLecture : (float) $r['lecture_hours'],
+                'lecture_hours_is_default'    => $r['lecture_hours'] === null,
+                'coursework_hours'            => $r['coursework_hours'] === null ? $timetableCoursework : (float) $r['coursework_hours'],
+                'coursework_hours_is_default' => $r['coursework_hours'] === null,
+                'timetable_lecture_hours'     => $timetableLecture,
+                'timetable_coursework_hours'  => $timetableCoursework,
+                'students'                    => $r['students'] === null ? null : (int) $r['students'],
+
+                'tal'       => $r['tal_code'] ?? '',
+                'tal_name'  => $r['tal_name'] ?? '',
+                'tal_share' => $r['tal_share'] === null ? null : (float) $r['tal_share'],
+
                 'target'            => $r['target_staff'] === null ? self::DEFAULT_TARGET : (int) $r['target_staff'],
                 'target_is_default' => $r['target_staff'] === null,
                 'has_sessions'      => $types !== [],
                 // Every row starts with these, so a row nobody is on yet still
                 // has the keys the JS reads.
-                'instructors'       => [],
-                'notes'             => [],
+                'instructors' => [],
+                'notes'       => [],
             ];
+
+            // The "Course Workload" sheet's semester columns, then the hours
+            // each person on this course earns.
+            $row['lecture_sem']    = self::SEMESTER_WEEKS * $row['lecture_hours'];
+            $row['coursework_sem'] = self::SEMESTER_WEEKS * $row['coursework_hours'];
+            $row['marking_sem']    = self::markingHours($row['students'] ?? 0);
+            $row['hours']          = self::hoursFor($row);
+            $row['tal_hours']      = self::talHours($row);
+
+            $courses[$code] = $row;
         }
 
-        // 3. Everyone on those courses, oldest allocation first.
+        // 4. Everyone on those courses, oldest allocation first.
         $stmt = $pdo->prepare(
             "SELECT ss.course_code, ss.staff_code, ss.note
              FROM course_support_staff ss
@@ -233,9 +382,6 @@ class CourseWorkloadModel
         );
         $stmt->execute(['sem' => $semester]);
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
-            if (!isset($courses[$r['course_code']])) {
-                continue;   // cannot happen (step 1 includes every course with people), but be safe
-            }
             $courses[$r['course_code']]['instructors'][] = $r['staff_code'];
             if ($r['note'] !== null) {
                 $courses[$r['course_code']]['notes'][$r['staff_code']] = $r['note'];
@@ -250,10 +396,25 @@ class CourseWorkloadModel
         return array_values($courses);
     }
 
+    /** One matrix row by course code, or null if it is not a course of $semester. */
+    public function course(int $semester, string $code): ?array
+    {
+        foreach ($this->courses($semester) as $c) {
+            if ($c['code'] === $code) {
+                return $c;
+            }
+        }
+        return null;
+    }
+
     /**
-     * Load per roster member: how many courses they are on, their weekly
-     * hours from those courses, and how many duties they have this week.
-     *   ['code', 'name', 'active', 'paused', 'courses' => 2, 'hours' => 5.0, 'duties' => 1]
+     * Load per roster member: the "Workload Allocation" sheet's row, plus
+     * this week's duties.
+     *   ['code', 'name', 'active', 'paused',
+     *    'courses' => 3,      total tasks: courses they instruct + courses they lecture as TAL
+     *    'hours'   => 105.0,  total semester hours
+     *    'duties'  => 1,      duties this week
+     *    'by_type' => ['lectures' => ['hours' => 0.0, 'count' => 0], 'practicals' => [...], …]]
      *
      * $weekDuties is DutyModel::between() for this week; each duty needs an
      * 'assigned' list.
@@ -261,6 +422,13 @@ class CourseWorkloadModel
      */
     public static function staffLoad(array $roster, array $courses, array $weekDuties): array
     {
+        // One empty {hours, count} per column, plus 'not_set'.
+        $emptyByType = [];
+        foreach (array_keys(self::LOAD_COLUMNS) as $key) {
+            $emptyByType[$key] = ['hours' => 0.0, 'count' => 0];
+        }
+        $emptyByType['not_set'] = ['hours' => 0.0, 'count' => 0];
+
         $load = [];
         foreach ($roster as $s) {
             $load[$s['code']] = [
@@ -271,15 +439,27 @@ class CourseWorkloadModel
                 'courses' => 0,
                 'hours'   => 0.0,
                 'duties'  => 0,
+                'by_type' => $emptyByType,
             ];
         }
 
         foreach ($courses as $c) {
+            // Each instructor: the course's hours, under its type.
+            $column = $c['type'] ?? 'not_set';
             foreach ($c['instructors'] as $code) {
                 if (isset($load[$code])) {
                     $load[$code]['courses']++;
                     $load[$code]['hours'] += $c['hours'];
+                    $load[$code]['by_type'][$column]['count']++;
+                    $load[$code]['by_type'][$column]['hours'] += $c['hours'];
                 }
+            }
+            // The TAL: their lecture hours, under Lectures.
+            if ($c['tal'] !== '' && isset($load[$c['tal']])) {
+                $load[$c['tal']]['courses']++;
+                $load[$c['tal']]['hours'] += $c['tal_hours'];
+                $load[$c['tal']]['by_type']['lectures']['count']++;
+                $load[$c['tal']]['by_type']['lectures']['hours'] += $c['tal_hours'];
             }
         }
 
@@ -291,11 +471,16 @@ class CourseWorkloadModel
             }
         }
 
+        // Adding many decimals can leave 52.00000001; round once at the end.
+        foreach ($load as $code => $l) {
+            $load[$code]['hours'] = round($l['hours'], 1);
+        }
+
         return array_values($load);
     }
 
     /**
-     * Median weekly hours of the ACTIVE people in $load: the reference the
+     * Median semester hours of the ACTIVE people in $load: the reference the
      * load bands are cut from. Same as medianLoad() in workload_matrix.js.
      */
     public static function medianHours(array $load): float
@@ -322,9 +507,14 @@ class CourseWorkloadModel
      * Why load entry $l may not join course row $c, or '' if they may. The
      * server's copy of blockReason() in workload_matrix.js, whose comment says
      * the browser check is advisory and the server must re-check.
+     * A course with no type is refused first: until it has one, nobody can
+     * tell how many hours joining it would add.
      */
     public static function blockReason(array $l, array $c, float $median): string
     {
+        if ($c['type'] === null) {
+            return "Choose the course's type first";   // no type = no hours to count
+        }
         if (!$l['active']) {
             return 'Inactive';
         }
@@ -406,28 +596,91 @@ class CourseWorkloadModel
     }
 
     // ------------------------------------------------------------------
-    // Writes: a course's target headcount
+    // Writes: a course's settings (course_support)
     // ------------------------------------------------------------------
 
     /**
+     * Sets a course's type: one of SUPPORT_TYPES' keys, or null for "back to
+     * the default" (what the timetable gives). The controller checks the key.
+     */
+    public function setType(string $course, ?string $type, string $actor): void
+    {
+        $this->saveSettings($course, ['support_type' => $type], $actor);
+    }
+
+    /**
      * Sets how many instructors $course needs. $target = null means "back to
-     * the default": the override row is deleted, so the course follows
-     * DEFAULT_TARGET again. The controller checks the course and the range.
+     * the default", DEFAULT_TARGET. The controller checks the course and the
+     * range.
      */
     public function setTarget(string $course, ?int $target, string $actor): void
     {
-        $pdo = Database::getConnection();
-        if ($target === null) {
-            $pdo->prepare("DELETE FROM course_support WHERE course_code = :course")->execute(['course' => $course]);
-            return;
+        $this->saveSettings($course, ['target_staff' => $target], $actor);
+    }
+
+    /**
+     * Sets a course's "Course Workload" figures, all five at once:
+     *   ['lecture_hours' => 2.0, 'coursework_hours' => null, 'students' => 230,
+     *    'tal_code' => 'TSS', 'tal_share' => 0.3]
+     * null means "back to the default" (the timetable's hours, no students
+     * entered, no TAL). The controller checks every value first.
+     */
+    public function setHours(string $course, array $values, string $actor): void
+    {
+        $this->saveSettings($course, [
+            'lecture_hours'    => $values['lecture_hours'],
+            'coursework_hours' => $values['coursework_hours'],
+            'students'         => $values['students'],
+            'tal_code'         => $values['tal_code'],
+            'tal_share'        => $values['tal_share'],
+        ], $actor);
+    }
+
+    /**
+     * Saves some columns of $course's course_support row, creating the row if
+     * it has none. $values is column => value, for example
+     * ['support_type' => 'tutorials'].
+     *
+     * Two statements:
+     *   1. INSERT ... ON DUPLICATE KEY UPDATE: "insert, or update if the
+     *      course already has a row" (course_code is the primary key). Only
+     *      the columns in $values change; the others keep what they had.
+     *   2. If every setting is now NULL, the row holds nothing but defaults,
+     *      so it is deleted (a row exists only when something was changed).
+     * No transaction: each statement is safe on its own, and step 2 can run
+     * again at any time without harm.
+     *
+     * The column NAMES are written into the SQL text, which is why each one
+     * must be in SETTING_COLUMNS: they come from this class, never from the
+     * request. The VALUES are bound as usual.
+     */
+    private function saveSettings(string $course, array $values, string $actor): void
+    {
+        $columns = array_keys($values);
+        foreach ($columns as $column) {
+            if (!in_array($column, self::SETTING_COLUMNS, true)) {
+                throw new \InvalidArgumentException('Not a course setting: ' . $column);
+            }
         }
-        // One statement for "insert, or update if the course already has a
-        // row": the primary key is course_code, so a second save updates it.
+
+        // e.g. "support_type" -> ":support_type" and "support_type = VALUES(support_type)"
+        $placeholders = array_map(fn($col) => ':' . $col, $columns);
+        $updates      = array_map(fn($col) => $col . ' = VALUES(' . $col . ')', $columns);
+
+        $pdo = Database::getConnection();
         $pdo->prepare(
-            "INSERT INTO course_support (course_code, target_staff, set_by)
-             VALUES (:course, :target, :by)
-             ON DUPLICATE KEY UPDATE target_staff = VALUES(target_staff), set_by = VALUES(set_by)"
-        )->execute(['course' => $course, 'target' => $target, 'by' => $actor]);
+            "INSERT INTO course_support (course_code, set_by, " . implode(', ', $columns) . ")
+             VALUES (:course, :by, " . implode(', ', $placeholders) . ")
+             ON DUPLICATE KEY UPDATE set_by = VALUES(set_by), " . implode(', ', $updates)
+        )->execute(['course' => $course, 'by' => $actor] + $values);
+
+        $pdo->prepare(
+            "DELETE FROM course_support
+             WHERE course_code = :course
+               AND support_type IS NULL AND target_staff IS NULL
+               AND lecture_hours IS NULL AND coursework_hours IS NULL
+               AND students IS NULL AND tal_code IS NULL AND tal_share IS NULL"
+        )->execute(['course' => $course]);
     }
 
     // ------------------------------------------------------------------
@@ -484,14 +737,17 @@ class CourseWorkloadModel
 
     /**
      * What the History entry needs to know about a course, copied at the
-     * moment of the change: code, title, the lecturer, and its session type
-     * label right now ("Lab"). Null if the course does not exist.
+     * moment of the change: code, title, the lecturer, and its type label
+     * right now ("Practicals", or "Not set"). Null if the course does not
+     * exist.
      */
     private function courseSnapshot(PDO $pdo, string $course): ?array
     {
         $stmt = $pdo->prepare(
-            "SELECT c.code, c.title, c.semester, l.code AS lecturer, l.name AS lecturer_name
+            "SELECT c.code, c.title, c.semester, l.code AS lecturer, l.name AS lecturer_name,
+                    sup.support_type
              FROM courses c
+             LEFT JOIN course_support sup ON sup.course_code = c.code
              LEFT JOIN staff l ON l.code = (
                  SELECT MIN(cs.staff_code) FROM course_staff cs
                  WHERE cs.course_code = c.code AND cs.assignment_role = 'lecturer')
@@ -503,11 +759,16 @@ class CourseWorkloadModel
             return null;
         }
 
-        $types = $pdo->prepare(
-            "SELECT DISTINCT session_type FROM timetable_sessions WHERE course_code = :course AND semester = :sem"
-        );
-        $types->execute(['course' => $course, 'sem' => $snap['semester']]);
-        $snap['type'] = self::pickSessionType($types->fetchAll(PDO::FETCH_COLUMN));
+        // The saved type, else the timetable's default, the same as courses().
+        $type = $snap['support_type'];
+        if ($type === null) {
+            $types = $pdo->prepare(
+                "SELECT DISTINCT session_type FROM timetable_sessions WHERE course_code = :course AND semester = :sem"
+            );
+            $types->execute(['course' => $course, 'sem' => $snap['semester']]);
+            $type = self::defaultType($types->fetchAll(PDO::FETCH_COLUMN));
+        }
+        $snap['type_label'] = self::typeLabel($type);
         return $snap;
     }
 
@@ -567,7 +828,7 @@ class CourseWorkloadModel
             'course_name'   => $snap['title'],
             'lecturer_code' => $snap['lecturer'],
             'lecturer_name' => $snap['lecturer_name'],
-            'title'         => self::SESSION_TYPES[$snap['type']],
+            'title'         => $snap['type_label'],
             'actor_code'    => $actor,
         ]);
     }

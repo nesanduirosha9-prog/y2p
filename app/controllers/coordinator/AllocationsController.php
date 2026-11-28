@@ -14,13 +14,20 @@ use app\models\CourseWorkloadModel;
 //   POST   /workload/allocations                 assign()     {course_code, staff_code}
 //   POST   /workload/allocations/move            move()       {course_code, from, to}
 //   DELETE /workload/allocations/{course}/{staff} unassign()
+//   PUT    /workload/courses/{code}/type         setType()    {type: 'practicals' … | null}
 //   PUT    /workload/courses/{code}/target       setTarget()  {target: 1..20 | null}
+//   PUT    /workload/courses/{code}/hours        setHours()   {lecture_hours, coursework_hours,
+//                                                              students, tal_code, tal_share}
 //   POST   /workload/staff/{code}/pause          pause()      {reason?}
 //   DELETE /workload/staff/{code}/pause          unpause()
 //
-// There is no "add row" or "delete row": the rows come from the officer's
-// timetable (see CourseWorkloadModel). The only thing the Coordinator sets
-// about a row is its target headcount.
+// There is no "add row" or "delete row": every course of the semester is a
+// row (see CourseWorkloadModel). What the Coordinator sets about a row are
+// its settings, the spreadsheet's per-course columns: type, target, weekly
+// hours, students and TAL. null for any of them means "back to the default".
+// setType() and setHours() answer with the row as it is after the save
+// ({course: …}), worked out by the model, so the page never has to repeat
+// the hour formulas to show the new numbers.
 //
 // Every method starts with guardJson(..., 'position', 'coordinator'): the
 // In-Charge sees the same matrix read-only, so they (and everyone else) get
@@ -34,7 +41,7 @@ use app\models\CourseWorkloadModel;
 //   400 the request itself is wrong (bad value, not a junior staff member)
 //   404 the course is not a matrix row, or the person is not on it
 //   409 allowed in principle, but not now (already on it, overloaded, paused,
-//       the course has no timetable sessions any more)
+//       the course has no type yet)
 //   500 the database refused the save
 // Response::json() exits, so nothing after a json() call runs; the `return`
 // after each one is only there to make that visible.
@@ -95,7 +102,7 @@ class AllocationsController extends Controller
             return;
         }
         // Removing is always allowed, even for someone inactive or paused, and
-        // even when the course has lost its timetable sessions.
+        // even when the course has no type.
         if (!in_array($code, $row['instructors'], true)) {
             $response->json(['success' => false, 'message' => 'That person is not on ' . $this->label($row) . '.'], 404);
             return;
@@ -157,6 +164,134 @@ class AllocationsController extends Controller
             return;
         }
         $response->json(['success' => true]);
+    }
+
+    /**
+     * PUT /workload/courses/{code}/type: what the instructors on a course do,
+     * the spreadsheet's P/T/AM column. {"type": "tutorials"} sets it;
+     * {"type": null} goes back to what the timetable gives. Answers with the
+     * updated row: changing the type changes everyone's hours on it.
+     */
+    public function setType(Request $request, Response $response, array $params = [])
+    {
+        if (!$this->guardJson($response, 'position', 'coordinator')) {
+            return;
+        }
+
+        $course = strtoupper($params['code'] ?? '');
+        $body   = $request->getBody();
+
+        // Like target: the key must be sent, as a type or as null.
+        if (!array_key_exists('type', $body)) {
+            $response->json(['success' => false, 'message' => 'Send a type, or null for the default.'], 400);
+            return;
+        }
+        $type = $body['type'];
+        if ($type !== null && !(is_string($type) && isset(CourseWorkloadModel::SUPPORT_TYPES[$type]))) {
+            $response->json(['success' => false, 'message' => 'Type must be one of: ' . implode(', ', CourseWorkloadModel::SUPPORT_TYPES) . '.'], 400);
+            return;
+        }
+
+        $model = new CourseWorkloadModel();
+        $sem   = CourseWorkloadModel::semesterNumber();
+        if ($model->course($sem, $course) === null) {
+            $response->json(['success' => false, 'message' => 'Course not found in the matrix.'], 404);
+            return;
+        }
+
+        $model->setType($course, $type, $_SESSION['staff_code']);
+        $response->json(['success' => true, 'course' => $model->course($sem, $course)]);
+    }
+
+    /**
+     * PUT /workload/courses/{code}/hours: the spreadsheet's "Course Workload"
+     * figures for one course, all five at once (the drawer saves them
+     * together):
+     *   {"lecture_hours": 2, "coursework_hours": null, "students": 230,
+     *    "tal_code": "TSS", "tal_share": 0.3}
+     * null means "back to the default": the timetable's hours, no students
+     * entered, no TAL. Every value is checked before anything is saved.
+     * Answers with the updated row.
+     */
+    public function setHours(Request $request, Response $response, array $params = [])
+    {
+        if (!$this->guardJson($response, 'position', 'coordinator')) {
+            return;
+        }
+
+        $course = strtoupper($params['code'] ?? '');
+        $body   = $request->getBody();
+
+        foreach (['lecture_hours', 'coursework_hours', 'students', 'tal_code', 'tal_share'] as $key) {
+            if (!array_key_exists($key, $body)) {
+                $response->json(['success' => false, 'message' => 'Send lecture_hours, coursework_hours, students, tal_code and tal_share (null for the default).'], 400);
+                return;
+            }
+        }
+
+        // Hours a week: null, or 0 to 40 in steps of half an hour.
+        $lecture    = $this->hoursValue($body['lecture_hours']);
+        $coursework = $this->hoursValue($body['coursework_hours']);
+        if ($lecture === false || $coursework === false) {
+            $response->json(['success' => false, 'message' => 'Hours a week must be a number from 0 to 40, in steps of 0.5.'], 400);
+            return;
+        }
+
+        // Students: null, or a whole number from 0 to 2000.
+        $students = null;
+        if ($body['students'] !== null) {
+            $students = filter_var($body['students'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 0, 'max_range' => 2000]]);
+            if ($students === false) {
+                $response->json(['success' => false, 'message' => 'Students must be a whole number from 0 to 2000.'], 400);
+                return;
+            }
+        }
+
+        $model = new CourseWorkloadModel();
+        $sem   = CourseWorkloadModel::semesterNumber();
+        $row   = $model->course($sem, $course);
+        if ($row === null) {
+            $response->json(['success' => false, 'message' => 'Course not found in the matrix.'], 404);
+            return;
+        }
+
+        // The TAL/TI lecturer: none (null or ""), or an active junior with a
+        // share. A share without a TAL, or a TAL without a share, is refused.
+        $tal   = strtoupper(is_string($body['tal_code']) ? trim($body['tal_code']) : '');
+        $share = $body['tal_share'];
+        if ($tal === '') {
+            if ($share !== null) {
+                $response->json(['success' => false, 'message' => 'A share needs a TAL/TI lecturer.'], 400);
+                return;
+            }
+        } else {
+            $person = $this->findPerson($model->roster(), $tal);
+            if ($person === null || !$person['active']) {
+                $response->json(['success' => false, 'message' => 'The TAL/TI lecturer must be an active junior staff member.'], 400);
+                return;
+            }
+            // A pause means no NEW work: refuse a paused person unless they
+            // are already this course's TAL (then other fields can still be edited).
+            if ($person['paused'] && $row['tal'] !== $tal) {
+                $response->json(['success' => false, 'message' => $tal . ' is temporarily paused.'], 409);
+                return;
+            }
+            // Share: 0.05 to 1, at most two decimals (0.3 = 30 % of the lectures).
+            if (!(is_int($share) || is_float($share)) || $share < 0.05 || $share > 1 || round($share, 2) != $share) {
+                $response->json(['success' => false, 'message' => 'The TAL share must be a number from 0.05 to 1 (for example 0.3).'], 400);
+                return;
+            }
+        }
+
+        $model->setHours($course, [
+            'lecture_hours'    => $lecture,
+            'coursework_hours' => $coursework,
+            'students'         => $students,
+            'tal_code'         => $tal === '' ? null : $tal,
+            'tal_share'        => $tal === '' ? null : (float) $share,
+        ], $_SESSION['staff_code']);
+
+        $response->json(['success' => true, 'course' => $model->course($sem, $course)]);
     }
 
     /**
@@ -264,6 +399,26 @@ class AllocationsController extends Controller
         return is_string($body[$key] ?? null) ? trim($body[$key]) : '';
     }
 
+    /**
+     * An hours-a-week value from the body: null stays null (the default), a
+     * number from 0 to 40 in steps of 0.5 becomes a float, anything else is
+     * false. JSON numbers arrive as int or float; a string is refused.
+     */
+    private function hoursValue($value)
+    {
+        if ($value === null) {
+            return null;
+        }
+        if (!(is_int($value) || is_float($value)) || $value < 0 || $value > 40) {
+            return false;
+        }
+        // Steps of half an hour: twice the value must be a whole number.
+        if (floor($value * 2) != $value * 2) {
+            return false;
+        }
+        return (float) $value;
+    }
+
     /** The matrix row for this course code from courses(), or null. */
     private function findRow(array $courses, string $code): ?array
     {
@@ -286,21 +441,21 @@ class AllocationsController extends Controller
         return null;
     }
 
-    /** "CS2201 (Lab)", for messages. */
+    /** "CS2201 (Practicals)", for messages. */
     private function label(array $row): string
     {
-        return $row['code'] . ' (' . CourseWorkloadModel::SESSION_TYPES[$row['session_type']] . ')';
+        return $row['code'] . ' (' . CourseWorkloadModel::typeLabel($row['type']) . ')';
     }
 
     /**
      * Why $person may not join $row, as a sentence for the 409, or '' if they
-     * may: the course has no sessions, they are already on it, or the same
+     * may: the course has no type yet, they are already on it, or the same
      * blockReason() the browser shows.
      */
     private function cannotJoin(array $person, array $row, array $load): string
     {
-        if (!$row['has_sessions']) {
-            return $row['code'] . ' has no timetable sessions this semester, so nobody new can be assigned.';
+        if ($row['type'] === null) {
+            return 'Choose ' . $row['code'] . "'s type first: until it has one, its hours are not known.";
         }
         if (in_array($person['code'], $row['instructors'], true)) {
             return $person['code'] . ' is already on ' . $this->label($row) . '.';
