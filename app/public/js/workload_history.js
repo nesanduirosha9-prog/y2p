@@ -6,13 +6,18 @@
 //   courses  allocated (semester start) | added | removed
 //
 // Three sources, merged:
-//   - DATA.records  everything before this week (WorkloadPrototypeData::
-//                   allocationHistory())
-//   - this week's duties — seeded from DATA.duties, then replaced wholesale by
-//     every `sched:changed` from js/scheduler.js, so the board and History
-//     always agree
-//   - course edits made this session — appended from `wm:changed` events sent
-//     by js/workload_matrix.js
+//   - DATA.records  this semester's allocation_log rows
+//                   (AllocationLogModel::history(), Phase 5). Who was on a duty
+//                   appears once its day has passed; removals, cancellations
+//                   and course changes appear at once. A change to an upcoming
+//                   duty is filed under the week it happened (r.week), while
+//                   its Date still shows the duty's own date.
+//   - duty changes made on this page since it loaded (removals,
+//     cancellations): replaced wholesale by every `sched:changed` from
+//     js/scheduler.js
+//   - course changes made on this page since it loaded: appended from
+//     `wm:changed` events sent by js/workload_matrix.js
+// A reload moves the last two into DATA.records, so nothing shows twice.
 //
 // Loaded BEFORE those two scripts, so it is listening when they start.
 // The period picker is the shared js/period_nav.js, the same one Evaluations
@@ -45,14 +50,8 @@
     PeriodNav.teachingWeeks(DATA.calendar).forEach(w => { weekInfo[w.start] = w; });
     const weekLabel = start => weekInfo[start] ? 'Week ' + weekInfo[start].number + ' · ' + weekInfo[start].semName + ' ' + weekInfo[start].year : start;
 
-    // This week's duties as they ship; scheduler.js takes over on the
-    // Coordinator's page. The In-Charge has no board, so this seed is it.
-    let liveDuty = DATA.duties.flatMap(d => d.assigned.map(code => ({
-        kind: 'duty', date: d.date, week: DATA.week.from, staff: code,
-        course: d.course, course_name: d.course_name || '',
-        lecturer: d.requester, lecturer_name: d.requester_name || d.requester,
-        title: d.duty, slots: d.slots, how: 'auto', note: '',
-    })));
+    // Changes made on this page since it loaded (see the top of the file).
+    let liveDuty = [];
     const liveCourse = [];
 
     const el = id => document.getElementById(id);
@@ -132,10 +131,18 @@
         },
     };
 
-    /** Newest first; then course, then staff, so a duty's team sits together. */
+    /** A removal or a cancellation: shown struck out, after the rest of its duty. */
+    const isGone = r => r.how === 'removed' || r.how === 'cancelled';
+
+    /**
+     * Newest first; then course, then staff, so a duty's team sits together.
+     * The exact time it was logged (`at`, microseconds) breaks the last tie,
+     * newest first; rows added on this page have none and sort as equal.
+     */
     function byRecency(a, b) {
         return b.date.localeCompare(a.date) || a.course.localeCompare(b.course) ||
-            (a.how === 'removed') - (b.how === 'removed') || a.staff.localeCompare(b.staff);
+            isGone(a) - isGone(b) || a.staff.localeCompare(b.staff) ||
+            (b.at || '').localeCompare(a.at || '');
     }
 
     /** The column the table is sorted by, in state.dir; recency breaks ties. */
@@ -171,11 +178,15 @@
             ? `<span class="hist-what">${esc(r.title)}</span><span class="hist-sub">${esc(hoursOf(r.slots))}</span>`
             : `<span class="hist-what">${esc(r.title)}</span><span class="hist-sub">Course team</span>`;
         const wk = weekInfo[r.week];
+        // A change to an upcoming duty is filed under the week it happened:
+        // say when, under the duty's own date.
+        const changedOn = r.happened && r.happened !== r.date && r.date > r.happened
+            ? 'changed ' + shortDate(r.happened) : '';
         return `
-            <tr class="${r.how === 'removed' ? 'hist-row-removed' : ''}">
+            <tr class="${isGone(r) ? 'hist-row-removed' : ''}">
                 <td>
                     <strong>${esc(weekday(r.date))}</strong> <span class="hist-date">${esc(shortDate(r.date))}</span>
-                    <span class="hist-sub">${wk ? 'Week ' + wk.number : ''}</span>
+                    <span class="hist-sub">${esc(changedOn || (wk ? 'Week ' + wk.number : ''))}</span>
                 </td>
                 <td>
                     <div class="hist-staff">
@@ -214,6 +225,7 @@
         }).join('');
 
         el('histEmpty').hidden = list.length > 0;
+        el('histExport').disabled = list.length === 0;
         const total = allRecords().filter(r => period && period.weeks.some(w => w.start === r.week)).length;
         const filtered = state.search || state.kind !== 'all';
         el('histCount').textContent = period
@@ -223,11 +235,45 @@
             state.sort === DEFAULTS.sort && state.dir === DEFAULTS.dir;
     }
 
+    // ------------------------------------------------------------- export
+    /**
+     * What is on screen (this period, these filters, this sort) as a CSV file
+     * the browser downloads: for a supervisor's report. Built here, no
+     * request. A cell starting with = + - @ gets a leading ' so a spreadsheet
+     * never runs it as a formula.
+     */
+    function exportCsv() {
+        const cell = v => {
+            let t = String(v == null ? '' : v);
+            if (/^[=+\-@]/.test(t)) t = "'" + t;
+            return '"' + t.replace(/"/g, '""') + '"';
+        };
+        const head = ['Date', 'Staff code', 'Staff name', 'Course', 'Course name', 'Lecturer', 'Lecturer name',
+            'What', 'Time', 'How', 'Note', 'Changed on'];
+        const lines = visible().sort(bySort).map(r => [
+            r.date, r.staff, staffName(r.staff), r.course, r.course_name, r.lecturer, r.lecturer_name,
+            r.kind === 'duty' ? r.title : r.title + ' (course team)', hoursOf(r.slots), HOW_LABEL[r.how] || r.how, r.note,
+            r.happened && r.happened !== r.date ? r.happened : '',
+        ].map(cell).join(','));
+        const csv = '\uFEFF' + [head.map(cell).join(',')].concat(lines).join('\r\n');   // BOM: Excel reads UTF-8
+
+        const name = 'workload-history-' + (period ? period.label : 'all').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').toLowerCase() + '.csv';
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+        return { name: name, rows: lines.length, csv: csv };
+    }
+
     // ------------------------------------------------------------------ wiring
     document.addEventListener('sched:changed', e => { liveDuty = e.detail.rows; render(); });
     document.addEventListener('wm:changed', e => { liveCourse.push(e.detail); render(); });
 
     el('histSearch').addEventListener('input', e => { state.search = e.target.value; render(); });
+    el('histExport').addEventListener('click', exportCsv);
     el('histGroup').addEventListener('change', e => { state.group = e.target.value; render(); });
 
     el('histKindSeg').addEventListener('click', e => {

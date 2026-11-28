@@ -122,3 +122,7 @@
 @media (max-width: 768px) {
     .hist-staff-name { display: none; }
 }
+
+/* Export CSV: closes the toolbar row, like Suggest allocation on the matrix */
+.hist-toolbar .hist-export { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
+.hist-toolbar .hist-export:disabled { opacity: 0.5; cursor: default; }

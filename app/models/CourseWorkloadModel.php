@@ -154,6 +154,12 @@ class CourseWorkloadModel
         return str_ends_with($name, '2') ? 2 : 1;
     }
 
+    /** The first day of the current semester ('YYYY-MM-DD'), from the same calendar. */
+    public static function semesterStart(): string
+    {
+        return WorkloadPrototypeData::currentSemester()['start'];
+    }
+
     /**
      * The last teaching day of the current semester ('YYYY-MM-DD'): the
      * Friday of its final week (start + weeks*7 - 3 days). Reads the fixture

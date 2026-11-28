@@ -5,6 +5,7 @@ namespace app\controllers;
 use app\core\Controller;
 use app\core\Request;
 use app\core\WorkloadPrototypeData;
+use app\models\AllocationLogModel;
 use app\models\AvailabilityModel;
 use app\models\CourseWorkloadModel;
 use app\models\DutyModel;
@@ -41,7 +42,9 @@ use app\models\RoomModel;
 // the database too (Phase 2: CourseWorkloadModel::roster(), AvailabilityModel,
 // DutyModel's time rules), and so do the duties (Phase 3: DutyModel::
 // between()) and the lecturers' requests (Phase 4: DutyRequestModel::
-// pending()). Still fixture: History's earlier weeks (Phase 5).
+// pending()), and History reads allocation_log (Phase 5:
+// AllocationLogModel::history()). Still fixture: the academic calendar
+// (Part 3's).
 //
 // Note this is NOT instructor/WorkloadController, which is the personal
 // "My Workload" page at /workload — a different screen for a different reader.
@@ -104,7 +107,7 @@ class WorkloadController extends Controller
         $courses = $model->courses(CourseWorkloadModel::semesterNumber());
 
         // This week's duties, from the database. Loaded once: they count
-        // towards everyone's load, and History shows them as this week's rows.
+        // towards everyone's load (and the scheduler's).
         $week       = WorkloadPrototypeData::week();
         $weekDuties = (new DutyModel())->between($week['from'], $week['to']);
 
@@ -147,25 +150,25 @@ class WorkloadController extends Controller
                 // So the page can say "Reset to default (4)".
                 'defaultTarget' => CourseWorkloadModel::DEFAULT_TARGET,
                 'canEdit'     => $isCoordinator,
-                // Dates edits made this session in the History tab.
-                'today'       => WorkloadPrototypeData::week()['from'],
+                // Dates course changes made on this page in the History tab
+                // (the day, and the Monday of its week).
+                'today'       => date('Y-m-d'),
+                'week'        => $week['from'],
             ],
             'schedulerData' => $isCoordinator ? $this->schedulerData($roster, $courses, $weekDuties) : null,
             // Everything before this week, plus this week's duties as they
             // ship. On the Coordinator's page js/scheduler.js then replaces
             // the latter live, and js/workload_matrix.js adds course edits.
             'historyData' => [
-                // Earlier weeks: still the fixture until Phase 5 reads
-                // allocation_log.
-                'records'  => WorkloadPrototypeData::allocationHistory(),
-                // This week: the real duties.
-                'duties'   => $weekDuties,
-                'week'     => $week,
+                // Every event of this semester from the log (Phase 5). Who
+                // was on a duty shows once its day has passed; removals,
+                // cancellations and course changes show at once.
+                'records'  => (new AllocationLogModel())->history(CourseWorkloadModel::semesterStart(), date('Y-m-d')),
                 'calendar' => WorkloadPrototypeData::calendar(),
-                // Only used to show names. Real staff for this week's rows,
-                // plus the fixture's people for the fixture records above,
-                // until Phase 5 (then: $roster alone).
-                'staff'    => array_merge($roster, WorkloadPrototypeData::staff()),
+                'today'    => date('Y-m-d'),
+                // Only used to show names; roster() keeps inactive members,
+                // so a deactivated person's old rows still show their name.
+                'staff'    => $roster,
             ],
         ]);
     }

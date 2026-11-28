@@ -216,10 +216,6 @@
         return toIso(d);
     }
 
-    /** The board, History and the fairness count only look at the active week. */
-    function inThisWeek(d) {
-        return d.date >= DATA.week.from && d.date <= DATA.week.to;
-    }
 
     /** Every date a request runs on: its first date, then weekly for `weeks` weeks. */
     /**
@@ -319,29 +315,29 @@
     }
 
     /**
-     * This week's allocations as History records — everyone on a duty now,
-     * plus everyone taken off one. Sent with every render, so the History tab
-     * always matches the board.
+     * What changed on the duty board since this page loaded, as History
+     * records: the people taken off a duty and the duties cancelled. They
+     * show in History at once (the rule since Phase 5), filed under this
+     * week, the week they happened. Everything older comes from the log
+     * (AllocationLogModel::history()), where who was on a duty appears once
+     * its day has passed. Sent with every render.
      */
     function historyRows() {
-        const base = d => ({
+        return removed.map(r => ({
             kind: 'duty',
-            date: d.date,
-            week: weekOf(d.date),
-            course: d.course,
-            course_name: d.course_name || '',
-            lecturer: d.requester,
-            lecturer_name: d.requester_name || d.requester,
-            title: d.duty,
-            slots: d.slots,
-        });
-        const rows = [];
-        duties.filter(inThisWeek).forEach(d => d.assigned.forEach(code => {
-            const v = d.via[code] || { how: 'auto', note: '' };
-            rows.push(Object.assign(base(d), { staff: code, how: v.how, note: v.note }));
+            date: r.duty.date,
+            week: DATA.week.from,
+            happened: DATA.today,
+            course: r.duty.course,
+            course_name: r.duty.course_name || '',
+            lecturer: r.duty.requester,
+            lecturer_name: r.duty.requester_name || r.duty.requester,
+            title: r.duty.duty,
+            slots: r.duty.slots,
+            staff: r.code,
+            how: r.how || 'removed',
+            note: r.note,
         }));
-        removed.forEach(r => rows.push(Object.assign(base(r.duty), { staff: r.code, how: r.how || 'removed', note: r.note })));
-        return rows;
     }
 
     // ----------------------------------------------------------- the allocator

@@ -4,6 +4,7 @@ namespace app\models;
 
 use app\core\Database;
 use app\core\Uuid;
+use PDO;
 
 // AllocationLogModel: allocation_log (migration 048), the Workload page's
 // History tab.
@@ -19,8 +20,8 @@ use app\core\Uuid;
 // the log row commits or rolls back together with the change it describes.
 //
 // Writers: CourseWorkloadModel (matrix changes, kind = 'course') and
-// DutyModel (duty changes, kind = 'duty'). The reader for the History tab,
-// history(), is added in Phase 5.
+// DutyModel (duty changes, kind = 'duty').
+// Reader: history(), the History tab's records (Phase 5).
 class AllocationLogModel
 {
     /**
@@ -52,5 +53,84 @@ class AllocationLogModel
                     :course_code, :course_name, :lecturer_code, :lecturer_name, :title,
                     :start_hour, :duration_hours, :duty_id, :actor_code)"
         )->execute($params);
+    }
+
+    /** The kinds of duty event that show as soon as they happen (see history()). */
+    private const CHANGES = ['removed', 'cancelled'];
+
+    /**
+     * The History tab's records for this semester, one per log row:
+     *   ['kind' => 'duty', 'date' => '2026-11-24', 'week' => '2026-11-23',
+     *    'staff' => 'MKO', 'course' => 'CS2203', 'course_name' => 'Operating Systems',
+     *    'lecturer' => 'DEP', 'lecturer_name' => '…', 'title' => 'OS Practical Supervision',
+     *    'slots' => ['8-9', '9-10'], 'how' => 'requested', 'note' => 'named by DEP',
+     *    'at' => '2026-11-27 18:04:18.041133', 'happened' => '2026-11-27']
+     *
+     * WHAT shows (decided 2026-11-28):
+     *   - course rows (allocated / added / removed): always, at once;
+     *   - who was on a duty (auto, requested, manual, cover, replacement):
+     *     only once the duty's day has passed (its date is before $today),
+     *     because an upcoming duty still lives on the Duties tab;
+     *   - a removal or a cancellation: at once, even for an upcoming duty.
+     *
+     * WHERE it is filed (`week`, which History's week picker uses): the
+     * Monday of the row's `date`, except for a change to an UPCOMING duty,
+     * which is filed under the week it HAPPENED (`happened`, from
+     * occurred_at), because History's week picker never goes into the
+     * future. Its `date` still says the duty's own date.
+     *
+     * `at` (occurred_at, to the microsecond) orders events of the same day.
+     * Only rows of this semester (from $semesterStart), by date or by when
+     * they happened. Read only: nothing here changes the log.
+     */
+    public function history(string $semesterStart, string $today): array
+    {
+        $stmt = Database::getConnection()->prepare(
+            "SELECT kind, event_date, staff_code, how, note, course_code, course_name,
+                    lecturer_code, lecturer_name, title, start_hour, duration_hours, occurred_at
+             FROM allocation_log
+             WHERE event_date >= :from OR occurred_at >= :from2
+             ORDER BY event_date, occurred_at"
+        );
+        $stmt->execute(['from' => $semesterStart, 'from2' => $semesterStart]);
+
+        $out = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            $isChange = in_array($r['how'], self::CHANGES, true);
+
+            // Who was on a duty: not until its day has passed.
+            if ($r['kind'] === 'duty' && !$isChange && $r['event_date'] >= $today) {
+                continue;
+            }
+
+            $happened = substr($r['occurred_at'], 0, 10);           // '2026-11-27'
+            // A change to an upcoming duty is filed under the week it happened.
+            $filedOn  = $r['event_date'] > $today ? $happened : $r['event_date'];
+
+            $out[] = [
+                'kind'          => $r['kind'],
+                'date'          => $r['event_date'],
+                'week'          => self::mondayOf($filedOn),
+                'staff'         => $r['staff_code'],
+                'course'        => $r['course_code'],
+                'course_name'   => $r['course_name'],
+                'lecturer'      => $r['lecturer_code'] ?? '',
+                'lecturer_name' => $r['lecturer_name'] ?? '',
+                'title'         => $r['title'],
+                'slots'         => $r['start_hour'] === null ? [] : DutyModel::slotsFor((int) $r['start_hour'], (int) $r['duration_hours']),
+                'how'           => $r['how'],
+                'note'          => $r['note'] ?? '',
+                'at'            => $r['occurred_at'],
+                'happened'      => $happened,
+            ];
+        }
+        return $out;
+    }
+
+    /** The Monday of the week $iso falls in ('YYYY-MM-DD'). */
+    private static function mondayOf(string $iso): string
+    {
+        $day = new \DateTimeImmutable($iso);
+        return $day->modify('-' . ((int) $day->format('N') - 1) . ' days')->format('Y-m-d');
     }
 }

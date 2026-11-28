@@ -724,7 +724,8 @@
         document.dispatchEvent(new CustomEvent('wm:changed', { detail: {
             kind: 'course',
             date: DATA.today,
-            week: DATA.today,
+            week: DATA.week,
+            happened: DATA.today,
             staff: code,
             course: c.code,
             course_name: c.name,

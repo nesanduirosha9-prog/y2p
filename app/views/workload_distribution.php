@@ -612,7 +612,7 @@ $panel = fn(string ...$t) => in_array($tab, $t, true) ? '' : 'hidden';
     </div>
     <?php endif; ?>
 
-    <!-- History: every allocation, before this week and during it -->
+    <!-- History: every allocation this semester, from allocation_log -->
     <section class="hist-page" data-hub-panel="history" <?= $panel('history') ?>>
 
         <!-- One toolbar: when (period picker), then what (search, kind, grouping) -->
@@ -644,6 +644,10 @@ $panel = fn(string ...$t) => in_array($tab, $t, true) ? '' : 'hidden';
 
                 <button type="button" class="btn-ghost wm-clear" id="histClear" hidden>
                     <i class="fa-solid fa-xmark"></i> Clear
+                </button>
+
+                <button type="button" class="btn-outline hist-export" id="histExport" title="Download what is shown, as a CSV file">
+                    <i class="fa-solid fa-file-arrow-down"></i> Export CSV
                 </button>
             </div>
         </div>
