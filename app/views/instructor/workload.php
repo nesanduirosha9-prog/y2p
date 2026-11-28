@@ -28,6 +28,14 @@ $typeLabels = array_values(array_unique(array_column($assignedCourses, 'type_lab
 ?>
 
 <div class="wk-container">
+    <?php
+    // Which semester (Phase 8): the picker and, for a past term, a read-only
+    // banner. $term / $isCurrentTerm / $terms come from WorkloadController.
+    $termBase = '/workload';
+    $termTab  = null;
+    require __DIR__ . '/../components/term_picker.php';
+    ?>
+
     <!-- Tab Bar -->
     <div class="wk-tabs" id="wkTabs">
         <button type="button" class="wk-tab active" data-tab="overview">
@@ -542,3 +550,4 @@ $typeLabels = array_values(array_unique(array_column($assignedCourses, 'type_lab
 </div>
 
 <script src="/js/instructor/workload.js"></script>
+<script src="/js/term_picker.js"></script>

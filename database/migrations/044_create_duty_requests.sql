@@ -39,17 +39,27 @@
 --   rejected   the Coordinator said no (decision_note says why)
 --   cancelled  the sender (or the lecturer) withdrew it while it was pending
 -- decided_by / decided_at / decision_note record the Coordinator's answer.
--- idx_duty_requests_course serves "the requests for this course" in the panel.
+--
+-- PER TERM (Phase 8, 2026-11-28): term_id is the semester the request was
+-- sent in (terms, 030). Its dates already fall inside that term, but the
+-- column makes "this term's requests" a plain filter, and lets an archived
+-- term be read by id. Only the current term's requests are listed and
+-- approved; publishing a new term cancels the old term's pending ones.
+-- idx_duty_requests_term (term_id, status) serves the Coordinator's list
+-- ("pending, this term"); idx_duty_requests_course serves "the requests for
+-- this course" in the panel.
 --
 -- Keyed by a UUID: two requests can be identical in every column (the same
 -- lab test asked for twice), so there is no natural key.
 --
 -- On delete:
+--   term                      -> refused (RESTRICT): terms are never deleted
 --   requester / course gone   -> the request goes too (CASCADE)
 --   sender / room gone        -> keep the request, forget them (SET NULL)
 --   deciding Coordinator gone -> keep the decision, forget who (SET NULL)
 CREATE TABLE duty_requests (
     id             CHAR(36)         NOT NULL PRIMARY KEY,
+    term_id        CHAR(36)         NOT NULL,
     requester_code VARCHAR(12)      NOT NULL,
     sent_by_code   VARCHAR(12)      NULL,
     course_code    VARCHAR(20)      NOT NULL,
@@ -65,8 +75,9 @@ CREATE TABLE duty_requests (
     decided_at     DATETIME         NULL,
     decision_note  VARCHAR(255)     NULL,
     created_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    INDEX idx_duty_requests_status (status),
+    INDEX idx_duty_requests_term (term_id, status),
     INDEX idx_duty_requests_course (course_code),
+    CONSTRAINT fk_dreq_term       FOREIGN KEY (term_id)        REFERENCES terms(id)     ON DELETE RESTRICT,
     CONSTRAINT fk_dreq_requester  FOREIGN KEY (requester_code) REFERENCES staff(code)   ON DELETE CASCADE,
     CONSTRAINT fk_dreq_sender     FOREIGN KEY (sent_by_code)   REFERENCES staff(code)   ON DELETE SET NULL,
     CONSTRAINT fk_dreq_course     FOREIGN KEY (course_code)    REFERENCES courses(code) ON DELETE CASCADE,

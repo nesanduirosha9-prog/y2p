@@ -9,6 +9,7 @@ use app\models\CourseWorkloadModel;
 use app\models\DutyModel;
 use app\models\LeaveRequestModel;
 use app\models\NotificationModel;
+use app\models\TermModel;
 
 // WorkloadController (instructor): the "My Workload" page (GET /workload),
 // a junior's own workload statement for the current semester. Phase 6.
@@ -29,6 +30,14 @@ use app\models\NotificationModel;
 //     belongs on their calendar, and Who's free uses only what the
 //     Coordinator assigned, duties and leave.)
 // Evaluation History tab: still a fixture (Part 4 owns evaluations).
+//
+// SEMESTER TERMS (Phase 8, 2026-11-28). ?term=<id> shows a past semester,
+// read only (TermModel::pick(); drafts are not offered here, only on the
+// Coordinator's Workload page, so a draft id shows the current term). Every
+// figure then comes from that term: its courses and hours (frozen when it
+// was archived), its duties, and the leave and covering inside its dates.
+// The page has no writes, so nothing else changes. With no published term it
+// opens with an empty statement.
 //
 // "So far" for a course is its hours per week x finished teaching weeks,
 // less the hours of its sessions that fell on the member's own leave. Only
@@ -58,12 +67,21 @@ class WorkloadController extends Controller
             return '';
         }
 
-        $me      = $_SESSION['staff_code'];
-        $sem     = CourseWorkloadModel::semesterNumber();
-        $model   = new CourseWorkloadModel();
-        $courses = $model->forStaff($me, $sem);
-        $duties  = (new DutyModel())->forStaff($me, CourseWorkloadModel::semesterStart(),
-                                               max(CourseWorkloadModel::semesterEnd(), (new DutyModel())->lastDate() ?? ''));
+        $me   = $_SESSION['staff_code'];
+        $term = TermModel::pick($request->getQueryParams()['term'] ?? null, false);
+
+        // That term's courses, and its duties: dated from its start to its end
+        // (or the latest duty, for one that runs past the end), and filed
+        // under it.
+        $courses = [];
+        $duties  = [];
+        if ($term !== null) {
+            $courses = (new CourseWorkloadModel())->forStaff($me, $term);
+            $dutyModel = new DutyModel();
+            $until  = max($term['end'], $dutyModel->lastDate() ?? '');
+            $duties = array_values(array_filter($dutyModel->forStaff($me, $term['start_date'], $until),
+                                                fn($d) => $d['term_id'] === $term['id']));
+        }
 
         $evaluationHistory = [
             [
@@ -187,19 +205,25 @@ class WorkloadController extends Controller
 
         return $this->render('instructor/workload', [
             'title' => 'My Workload',
-            'css_file' => ['/css/directory.css', '/css/instructor/workload.css'],
+            'css_file' => ['/css/directory.css', '/css/instructor/workload.css', '/css/term_picker.css'],
             'active' => 'workload',
             'pageTitle' => 'My Workload',
             'assignedCourses' => $courses,
             'duties' => $duties,
             'evaluationHistory' => $evaluationHistory,
-            'overview' => $this->overview($me, $courses, $duties, $evaluationHistory),
+            'overview' => $this->overview($me, $term, $courses, $duties, $evaluationHistory),
+            // The term picker and banner (views/components/term_picker.php):
+            // published and archived terms only.
+            'term'          => $term,
+            'isCurrentTerm' => $term !== null && $term['status'] === 'published',
+            'terms'         => TermModel::all(false),
             'notificationCount' => (new NotificationModel())->unreadCount($me),
         ]);
     }
 
     /**
-     * The Overview tab: this semester's workload statement.
+     * The Overview tab: the workload statement for $term (null = no term is
+     * published: an empty statement).
      *   semester  name, week number, weeks done / total, dates
      *   load      their staffLoad() row: hours and count per type, total, tasks
      *   courses   per course: role, sessions, per week, so far, semester, latest rating
@@ -209,23 +233,28 @@ class WorkloadController extends Controller
      *   covering  days covering for colleagues: leave days naming them as
      *             cover, and duties they were swapped onto as cover (live)
      */
-    private function overview(string $me, array $courses, array $duties, array $evaluations): array
+    private function overview(string $me, ?array $term, array $courses, array $duties, array $evaluations): array
     {
-        $sem = WorkloadPrototypeData::currentSemester();
-        $start = new \DateTimeImmutable($sem['start']);
-        $end = $start->modify('+' . ($sem['weeks'] * 7 - 3) . ' days');   // Friday of the last week
+        // No published term: a term of 0 weeks that ended yesterday, so every
+        // date check below is simply false.
+        $term ??= ['id' => null, 'status' => 'none', 'label' => 'No semester is published',
+                   'start_date' => date('Y-m-d'), 'weeks' => 0, 'end' => date('Y-m-d', strtotime('-1 day'))];
+        $start = new \DateTimeImmutable($term['start_date']);
+        $end   = new \DateTimeImmutable($term['end']);   // Friday of the last week (TermModel::end())
         $today = new \DateTimeImmutable('today');
         $todayIso = $today->format('Y-m-d');
 
-        // Finished teaching weeks: a week counts once its Friday has passed.
+        // Finished teaching weeks: a week counts once its Friday has passed
+        // (every week, for a past term).
         $weeksDone = 0;
-        for ($w = 0; $w < $sem['weeks']; $w++) {
+        for ($w = 0; $w < $term['weeks']; $w++) {
             if ($start->modify('+' . ($w * 7 + 4) . ' days') < $today) {
                 $weeksDone++;
             }
         }
-        $info = WorkloadPrototypeData::weekInfo($todayIso);
-        $inSemester = fn(string $iso) => $iso >= $sem['start'] && $iso <= $end->format('Y-m-d');
+        // "Week 14": only the current term has a this-week.
+        $info = $term['status'] === 'published' ? WorkloadPrototypeData::weekInfo($todayIso) : null;
+        $inSemester = fn(string $iso) => $iso >= $term['start_date'] && $iso <= $term['end'];
         // '09:30' -> 9.5
         $hourOf = fn(string $hhmm) => (int) substr($hhmm, 0, 2) + (int) substr($hhmm, 3, 2) / 60;
 
@@ -337,17 +366,17 @@ class WorkloadController extends Controller
 
         $weekly = array_filter($rows, fn($r) => $r['weekly'] !== null);
         $load = null;
-        foreach (CourseWorkloadModel::staffLoad((new CourseWorkloadModel())->roster(),
-                                                (new CourseWorkloadModel())->courses(CourseWorkloadModel::semesterNumber()), []) as $l) {
+        $termCourses = $term['id'] === null ? [] : (new CourseWorkloadModel())->courses($term);
+        foreach (CourseWorkloadModel::staffLoad((new CourseWorkloadModel())->roster(), $termCourses, []) as $l) {
             if ($l['code'] === $me) {
                 $load = $l;
             }
         }
 
         return [
-            'semester'     => $sem['name'] . ' ' . $sem['year'],
+            'semester'     => $term['label'],
             'week'         => $info['number'] ?? null,
-            'weeks'        => $sem['weeks'],
+            'weeks'        => $term['weeks'],
             'weeksDone'    => $weeksDone,
             'dates'        => $start->format('j M') . ' – ' . $end->format('j M Y'),
             // Their "Workload Allocation" row (null for someone not on the roster, e.g. a senior).

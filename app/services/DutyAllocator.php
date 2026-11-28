@@ -5,6 +5,7 @@ namespace app\services;
 use app\models\AvailabilityModel;
 use app\models\CourseWorkloadModel;
 use app\models\DutyModel;
+use app\models\TermModel;
 
 // DutyAllocator: who can take a duty, and who should. The server-side copy of
 // the rules in js/scheduler.js (reasonsAgainst(), evaluate(), dutyProblems(),
@@ -57,13 +58,17 @@ class DutyAllocator
      * WHOLE weeks those dates fall in (Monday to Friday), because "fewest
      * duties that week" and "already booked that day" look at the other
      * duties of the week.
+     * The courses (who is on what, hence who is busy when, and their hours)
+     * are the CURRENT term's: duties are only ever allocated in it. With no
+     * published term there are none; every duty write refuses anyway
+     * (DutyModel::assertCurrent()).
      */
     public static function load(string $from, string $to): self
     {
-        $sem      = CourseWorkloadModel::semesterNumber();
+        $term     = TermModel::current();
         $workload = new CourseWorkloadModel();
         $roster   = $workload->roster();
-        $courses  = $workload->courses($sem);
+        $courses  = $term === null ? [] : $workload->courses($term);
 
         $monday = self::weekOf($from);
         $friday = (new \DateTimeImmutable(self::weekOf($to)))->modify('+4 days')->format('Y-m-d');
@@ -72,7 +77,7 @@ class DutyAllocator
 
         return new self(
             $roster,
-            $availability->grid($roster, $courses, $sem),
+            $availability->grid($roster, $courses, $term),
             $availability->leaveBetween($monday, $friday),
             (new DutyModel())->between($monday, $friday),
             // Course hours only: the fairness rule counts duties itself.

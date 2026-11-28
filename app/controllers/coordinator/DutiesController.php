@@ -11,6 +11,7 @@ use app\models\DutyModel;
 use app\models\CourseWorkloadModel;
 use app\models\DutyRequestModel;
 use app\models\RoomModel;
+use app\models\TermModel;
 use app\services\DutyAllocator;
 use app\services\WorkloadNotifier;
 use PDO;
@@ -52,6 +53,14 @@ use PDO;
 //
 // A duty dated before today is history: it can't be changed (409), the
 // board doesn't show it, and Auto-allocate only looks at today and later.
+//
+// SEMESTER TERMS (Phase 8): every action works in the CURRENT term only.
+// currentTerm() answers 409 "No semester is published" before anything else
+// when there is none; openDuty() answers 409 for a duty of another term (one
+// dated in the future is still refused); Auto-allocate leaves other terms'
+// duties alone; new duties and approved requests go into the current term
+// (DutyModel / DutyRequestModel). The models refuse the same things again, so
+// a mistake here could not change a past term either.
 // Response::json() exits, so nothing after a json() call runs; the `return`
 // after each one is only there to make that visible.
 class DutiesController extends Controller
@@ -60,6 +69,10 @@ class DutiesController extends Controller
     public function fill(Request $request, Response $response, array $params = [])
     {
         if (!$this->guardJson($response, 'position', 'coordinator')) {
+            return;
+        }
+        $term = $this->currentTerm($response);
+        if ($term === null) {
             return;
         }
         $this->lock($response);
@@ -101,6 +114,10 @@ class DutiesController extends Controller
         if (!$this->guardJson($response, 'position', 'coordinator')) {
             return;
         }
+        $term = $this->currentTerm($response);
+        if ($term === null) {
+            return;
+        }
         $this->lock($response);
 
         $week = WorkloadPrototypeData::week();
@@ -120,7 +137,9 @@ class DutiesController extends Controller
         $ids = [];
         if ($from <= $week['to']) {
             foreach ((new DutyModel())->between($from, $week['to']) as $d) {
-                $ids[] = $d['id'];
+                if ($d['term_id'] === $term['id']) {   // never another term's duty
+                    $ids[] = $d['id'];
+                }
             }
         }
 
@@ -184,6 +203,10 @@ class DutiesController extends Controller
         if (!$this->guardJson($response, 'position', 'coordinator')) {
             return;
         }
+        $term = $this->currentTerm($response);
+        if ($term === null) {
+            return;
+        }
         $this->lock($response);
         $duty = $this->openDuty($response, $params['id'] ?? '');
         $code = strtoupper($this->text($request->getBody(), 'staff_code'));
@@ -224,6 +247,10 @@ class DutiesController extends Controller
         if (!$this->guardJson($response, 'position', 'coordinator')) {
             return;
         }
+        $term = $this->currentTerm($response);
+        if ($term === null) {
+            return;
+        }
         $this->lock($response);
         $duty = $this->openDuty($response, $params['id'] ?? '');
         $code = strtoupper($params['code'] ?? '');
@@ -260,6 +287,10 @@ class DutiesController extends Controller
     public function cover(Request $request, Response $response, array $params = [])
     {
         if (!$this->guardJson($response, 'position', 'coordinator')) {
+            return;
+        }
+        $term = $this->currentTerm($response);
+        if ($term === null) {
             return;
         }
         $this->lock($response);
@@ -305,6 +336,10 @@ class DutiesController extends Controller
     public function replace(Request $request, Response $response, array $params = [])
     {
         if (!$this->guardJson($response, 'position', 'coordinator')) {
+            return;
+        }
+        $term = $this->currentTerm($response);
+        if ($term === null) {
             return;
         }
         $this->lock($response);
@@ -365,11 +400,15 @@ class DutiesController extends Controller
         if (!$this->guardJson($response, 'position', 'coordinator')) {
             return;
         }
+        $term = $this->currentTerm($response);
+        if ($term === null) {
+            return;
+        }
         $body = $request->getBody();
 
         // Every check first; nothing is saved unless all of them pass.
         $courseCode = strtoupper($this->text($body, 'course_code'));
-        $course = (new CourseWorkloadModel())->course(CourseWorkloadModel::semesterNumber(), $courseCode);
+        $course = (new CourseWorkloadModel())->course($term, $courseCode);
         if ($course === null) {
             $response->json(['success' => false, 'message' => 'Pick a course of this semester.'], 400);
             return;
@@ -449,6 +488,10 @@ class DutiesController extends Controller
         if (!$this->guardJson($response, 'position', 'coordinator')) {
             return;
         }
+        $term = $this->currentTerm($response);
+        if ($term === null) {
+            return;
+        }
         $this->lock($response);
         $duty  = $this->openDuty($response, $params['id'] ?? '');
         $scope = $this->text($request->getBody(), 'scope');
@@ -517,6 +560,10 @@ class DutiesController extends Controller
         if (!$this->guardJson($response, 'position', 'coordinator')) {
             return;
         }
+        $term = $this->currentTerm($response);
+        if ($term === null) {
+            return;
+        }
         $ids = $request->getBody()['ids'] ?? null;
         if (!is_array($ids) || $ids === [] || array_filter($ids, fn($id) => !is_string($id)) !== []) {
             $response->json(['success' => false, 'message' => 'Send the ids of the requests to approve.'], 400);
@@ -557,7 +604,7 @@ class DutiesController extends Controller
                 // weekday. A date that has passed while the request waited, or
                 // one after the semester (the panel refuses those; an old
                 // request may still have one), is simply not booked.
-                $semesterEnd = CourseWorkloadModel::semesterEnd();
+                $semesterEnd = $term['end'];
                 $dates = array_values(array_filter($req['dates'],
                     fn($d) => $d >= date('Y-m-d') && $d <= $semesterEnd && DutyAllocator::weekdayKey($d) !== null));
                 if ($dates === []) {
@@ -629,6 +676,10 @@ class DutiesController extends Controller
         if (!$this->guardJson($response, 'position', 'coordinator')) {
             return;
         }
+        $term = $this->currentTerm($response);
+        if ($term === null) {
+            return;
+        }
         $id   = $params['id'] ?? '';
         $note = $this->text($request->getBody(), 'note');
         if (mb_strlen($note) > 255) {
@@ -679,7 +730,27 @@ class DutiesController extends Controller
         if ($duty['date'] < date('Y-m-d')) {
             $response->json(['success' => false, 'message' => 'That duty is in the past.'], 409);
         }
+        if ($duty['term_id'] !== (TermModel::current()['id'] ?? null)) {
+            $response->json(['success' => false, 'message' => 'That duty belongs to ' . $duty['term_label'] . ', not the current semester.'], 409);
+        }
         return $duty;
+    }
+
+    /**
+     * The term every action works in: the current one. With no published
+     * term this answers 409 (TermModel::assertWritable()'s message) and
+     * returns null.
+     */
+    private function currentTerm(Response $response): ?array
+    {
+        $term = TermModel::current();
+        try {
+            TermModel::assertWritable($term);
+        } catch (\DomainException $e) {
+            $response->json(['success' => false, 'message' => $e->getMessage()], 409);
+            return null;
+        }
+        return $term;
     }
 
     /** Saves each picked person onto the duty and into the allocator's copy. */

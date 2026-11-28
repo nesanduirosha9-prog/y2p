@@ -25,13 +25,16 @@
 DELETE FROM duties;
 
 SET @mon = CURDATE() - INTERVAL WEEKDAY(CURDATE()) DAY;
+-- Every row belongs to the CURRENT term, Semester 1 2026/27 (seed 030); the
+-- archived 2025/26 term's rows are in seed 046.
+SET @term = (SELECT id FROM terms WHERE academic_year = '2026/27' AND semester = 1);
 SET @d1 = UUID(), @d2 = UUID(), @d3 = UUID(), @d4 = UUID();
 
-INSERT INTO duties (id, request_id, requester_code, course_code, title, room_code, duty_date, start_hour, duration_hours, headcount, created_by) VALUES
-    (@d1, NULL, 'DSC', 'CS1101', 'Programming Lab Assessment', 'LAB-A', @mon,                  10, 2, 3, 'MKA'),
-    (@d2, NULL, 'DEP', 'CS2203', 'OS Practical Supervision',   'LAB-B', @mon + INTERVAL 1 DAY, 8,  2, 2, 'MKA'),
-    (@d3, NULL, 'DLO', 'IS1103', 'Spreadsheet Lab Quiz',       'LAB-C', @mon + INTERVAL 3 DAY, 13, 2, 2, 'MKA'),
-    (@d4, NULL, 'DLW', 'CS2202', 'SQL Lab Assessment',         'LAB-A', @mon + INTERVAL 4 DAY, 9,  1, 2, 'MKA');
+INSERT INTO duties (id, term_id, request_id, requester_code, course_code, title, room_code, duty_date, start_hour, duration_hours, headcount, created_by) VALUES
+    (@d1, @term, NULL, 'DSC', 'CS1101', 'Programming Lab Assessment', 'LAB-A', @mon,                  10, 2, 3, 'MKA'),
+    (@d2, @term, NULL, 'DEP', 'CS2203', 'OS Practical Supervision',   'LAB-B', @mon + INTERVAL 1 DAY, 8,  2, 2, 'MKA'),
+    (@d3, @term, NULL, 'DLO', 'IS1103', 'Spreadsheet Lab Quiz',       'LAB-C', @mon + INTERVAL 3 DAY, 13, 2, 2, 'MKA'),
+    (@d4, @term, NULL, 'DLW', 'CS2202', 'SQL Lab Assessment',         'LAB-A', @mon + INTERVAL 4 DAY, 9,  1, 2, 'MKA');
 
 INSERT INTO duty_assignments (duty_id, staff_code, how, note, assigned_by) VALUES
     (@d1, 'TMF', 'auto',      NULL,           'MKA'),

@@ -39,24 +39,29 @@
 --     a week = 15 x 3 x 2 x 0.3 = 27 hours for the semester.
 --   - Four courses stay "Not set" so the page has something to flag.
 --
--- Re-runnable: deletes every row first.
+-- Re-runnable: deletes every row first (every term's; seed 046 runs after
+-- this and puts the archived term's rows back).
 DELETE FROM course_support;
 
+-- Every row belongs to the CURRENT term, Semester 1 2026/27 (seed 030); the
+-- archived 2025/26 term's rows are in seed 046.
+SET @term = (SELECT id FROM terms WHERE academic_year = '2026/27' AND semester = 1);
+
 INSERT INTO course_support
-    (course_code, support_type, target_staff, lecture_hours, coursework_hours, students, tal_code, tal_share, set_by)
+    (term_id, course_code, support_type, target_staff, lecture_hours, coursework_hours, students, tal_code, tal_share, set_by)
 VALUES
-    ('CS1101', NULL,                 NULL, NULL, NULL, 230, NULL,  NULL, 'MKA'),
-    ('CS1102', 'coord_lecture',      2,    NULL, NULL, 230, 'TSS', 0.30, 'MKA'),
-    ('CS1103', NULL,                 NULL, NULL, NULL, 230, NULL,  NULL, 'MKA'),
-    ('CS2201', NULL,                 5,    NULL, 2.0,  220, NULL,  NULL, 'MKA'),
-    ('CS2202', NULL,                 NULL, NULL, NULL, 220, NULL,  NULL, 'MKA'),
-    ('CS2203', NULL,                 NULL, NULL, NULL, 220, NULL,  NULL, 'MKA'),
-    ('CS3301', 'assignment_marking', NULL, NULL, NULL, 200, NULL,  NULL, 'MKA'),
-    ('CS3302', NULL,                 NULL, NULL, NULL, 200, NULL,  NULL, 'MKA'),
-    ('CS3303', NULL,                 NULL, NULL, NULL, 200, NULL,  NULL, 'MKA'),
-    ('CS4401', 'coord_projects',     NULL, 4.0,  NULL,  50, NULL,  NULL, 'MKA'),
-    ('IS1101', 'assignment_marking', 2,    NULL, NULL, 110, NULL,  NULL, 'MKA'),
-    ('IS1103', NULL,                 NULL, NULL, NULL, 110, NULL,  NULL, 'MKA'),
-    ('IS2201', NULL,                 NULL, NULL, NULL, 105, NULL,  NULL, 'MKA'),
-    ('IS3301', NULL,                 NULL, NULL, NULL, 100, NULL,  NULL, 'MKA'),
-    ('IS4401', 'coord_projects',     NULL, 4.0,  NULL,  25, NULL,  NULL, 'MKA');
+    (@term, 'CS1101', NULL,                 NULL, NULL, NULL, 230, NULL,  NULL, 'MKA'),
+    (@term, 'CS1102', 'coord_lecture',      2,    NULL, NULL, 230, 'TSS', 0.30, 'MKA'),
+    (@term, 'CS1103', NULL,                 NULL, NULL, NULL, 230, NULL,  NULL, 'MKA'),
+    (@term, 'CS2201', NULL,                 5,    NULL, 2.0,  220, NULL,  NULL, 'MKA'),
+    (@term, 'CS2202', NULL,                 NULL, NULL, NULL, 220, NULL,  NULL, 'MKA'),
+    (@term, 'CS2203', NULL,                 NULL, NULL, NULL, 220, NULL,  NULL, 'MKA'),
+    (@term, 'CS3301', 'assignment_marking', NULL, NULL, NULL, 200, NULL,  NULL, 'MKA'),
+    (@term, 'CS3302', NULL,                 NULL, NULL, NULL, 200, NULL,  NULL, 'MKA'),
+    (@term, 'CS3303', NULL,                 NULL, NULL, NULL, 200, NULL,  NULL, 'MKA'),
+    (@term, 'CS4401', 'coord_projects',     NULL, 4.0,  NULL,  50, NULL,  NULL, 'MKA'),
+    (@term, 'IS1101', 'assignment_marking', 2,    NULL, NULL, 110, NULL,  NULL, 'MKA'),
+    (@term, 'IS1103', NULL,                 NULL, NULL, NULL, 110, NULL,  NULL, 'MKA'),
+    (@term, 'IS2201', NULL,                 NULL, NULL, NULL, 105, NULL,  NULL, 'MKA'),
+    (@term, 'IS3301', NULL,                 NULL, NULL, NULL, 100, NULL,  NULL, 'MKA'),
+    (@term, 'IS4401', 'coord_projects',     NULL, 4.0,  NULL,  25, NULL,  NULL, 'MKA');

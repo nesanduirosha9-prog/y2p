@@ -25,14 +25,17 @@
 DELETE FROM duty_requests;
 
 SET @mon = CURDATE() - INTERVAL WEEKDAY(CURDATE()) DAY;
+-- Every row belongs to the CURRENT term, Semester 1 2026/27 (seed 030); the
+-- archived 2025/26 term's rows are in seed 046.
+SET @term = (SELECT id FROM terms WHERE academic_year = '2026/27' AND semester = 1);
 SET @r1 = UUID(), @r2 = UUID(), @r3 = UUID(), @r4 = UUID();
 
 INSERT INTO duty_requests
-    (id, requester_code, sent_by_code, course_code, category, title, room_code, start_hour, duration_hours, headcount, note) VALUES
-    (@r1, 'PRM', 'PRM', 'CS2201', 'practical',  'Data Structures Lab Test',   'LAB-B',  8,  2, 3, NULL),
-    (@r2, 'DLO', 'MAD', 'IS1103', 'practical',  'Spreadsheet Lab Support',    'LAB-C',  13, 1, 2, NULL),
-    (@r3, 'DEP', 'DEP', 'CS2203', 'tutorial',   'OS Tutorial Support',        NULL,     10, 1, 2, 'Two groups in parallel'),
-    (@r4, 'PJO', 'PJO', 'CS1102', 'assessment', 'In-class Assessment',        'LT-301', 10, 2, 4, NULL);
+    (id, term_id, requester_code, sent_by_code, course_code, category, title, room_code, start_hour, duration_hours, headcount, note) VALUES
+    (@r1, @term, 'PRM', 'PRM', 'CS2201', 'practical',  'Data Structures Lab Test',   'LAB-B',  8,  2, 3, NULL),
+    (@r2, @term, 'DLO', 'MAD', 'IS1103', 'practical',  'Spreadsheet Lab Support',    'LAB-C',  13, 1, 2, NULL),
+    (@r3, @term, 'DEP', 'DEP', 'CS2203', 'tutorial',   'OS Tutorial Support',        NULL,     10, 1, 2, 'Two groups in parallel'),
+    (@r4, @term, 'PJO', 'PJO', 'CS1102', 'assessment', 'In-class Assessment',        'LT-301', 10, 2, 4, NULL);
 
 INSERT INTO duty_request_dates (request_id, duty_date) VALUES
     (@r1, @mon + INTERVAL 7 DAY),

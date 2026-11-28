@@ -165,23 +165,53 @@ class WorkloadPrototypeData
      * `current` is the Monday of the active week — the same week the Duty
      * Scheduler shows (see week()), so "this week" means one thing everywhere.
      *
-     * Future shape: an academic_calendar table (semester start + length).
+     * The semesters come from the `terms` table (migration 030, Phase 8:
+     * every term that exists, oldest first), so every page's calendar agrees
+     * with the Workload pages' terms. If that table is missing or empty (a
+     * database built before Phase 8), the fixed list below is used instead.
+     * Seed 030 holds exactly these four semesters, so both give the same
+     * calendar.
      */
     public static function calendar(): array
     {
         return [
             // Not week()['from']: week() asks weekInfo(), which asks this.
             'current'   => self::day(0),
-            // Semester dates are fixture values. If today falls between
-            // semesters, "this week" has no teaching week and the pages show
-            // their empty states — add the next semester here when it is set.
-            'semesters' => [
+            // If today falls between semesters, "this week" has no teaching
+            // week and the pages show their empty states.
+            'semesters' => self::termSemesters() ?? [
                 ['id' => '2025-26-S1', 'name' => 'Semester 1', 'year' => '2025/26', 'start' => '2025-09-22', 'weeks' => 15],
                 ['id' => '2025-26-S2', 'name' => 'Semester 2', 'year' => '2025/26', 'start' => '2026-02-23', 'weeks' => 15],
                 ['id' => '2026-27-S1', 'name' => 'Semester 1', 'year' => '2026/27', 'start' => '2026-08-24', 'weeks' => 15],
                 ['id' => '2026-27-S2', 'name' => 'Semester 2', 'year' => '2026/27', 'start' => '2027-02-22', 'weeks' => 15],
             ],
         ];
+    }
+
+    /**
+     * calendar()'s semesters from the `terms` table, in the same shape
+     * ('2026/27' -> id '2026-27-S1'), oldest first; null if the table is
+     * missing (a database migrated before 030) or has no rows.
+     */
+    private static function termSemesters(): ?array
+    {
+        try {
+            $rows = Database::getConnection()
+                ->query("SELECT academic_year, semester, start_date, weeks FROM terms ORDER BY start_date")
+                ->fetchAll(\PDO::FETCH_ASSOC);
+        } catch (\PDOException $e) {
+            return null;
+        }
+        if (!$rows) {
+            return null;
+        }
+        return array_map(fn($r) => [
+            'id'    => str_replace('/', '-', $r['academic_year']) . '-S' . $r['semester'],
+            'name'  => 'Semester ' . $r['semester'],
+            'year'  => $r['academic_year'],
+            'start' => $r['start_date'],
+            'weeks' => (int) $r['weeks'],
+        ], $rows);
     }
 
     /**

@@ -3,7 +3,6 @@
 namespace app\models;
 
 use app\core\Database;
-use app\core\WorkloadPrototypeData;
 use app\services\WorkloadNotifier;
 use PDO;
 use PDOException;
@@ -26,6 +25,21 @@ use PDOException;
 //   allocation_pauses (042)     who is temporarily paused
 // plus, read only: the lecturer rows of course_staff and the sessions in
 // timetable_sessions.
+//
+// PER TERM (Phase 8, 2026-11-28; guide 09). Every row of 040 and 041 belongs
+// to one semester term (terms, 030; TermModel). The reads take the term:
+//   - the current or a draft term: every catalogue course of its semester,
+//     with that term's settings and the timetable as the default, as before;
+//   - an ARCHIVED term: only the rows it has, and the values frozen when it
+//     was archived (frozen_*) as the default. The timetable is never read for
+//     the past, so a later timetable cannot change it.
+// The writes always go to the CURRENT term (TermModel::current()), after
+// TermModel::assertWritable(), which throws \DomainException (-> 409) when no
+// term is published. No write ever takes a term from the request.
+//   copySettings()     "Copy settings from last time": what the Coordinator
+//                      SET the last time a course ran; never the people
+//   onTermPublished()  TermModel::publish()'s hook: freeze the old term,
+//                      empty the instructor mirror, cancel its pending requests
 //
 // HOURS are per person, for the whole semester, using the spreadsheet's own
 // formulas (hoursFor() and talHours() below, the ONLY place they live):
@@ -51,6 +65,7 @@ use PDOException;
 // Writes (called by coordinator/AllocationsController, Coordinator only):
 //   assign() / unassign() / move()      who is on a course
 //   setType() / setTarget() / setHours() a course's settings
+//   copySettings()                      settings from the last time it ran
 //   pause() / unpause()                 allocation_pauses
 //   releaseStaff()                      for StaffModel::deactivate()
 // Every change to who is on a course, in one transaction:
@@ -144,33 +159,31 @@ class CourseWorkloadModel
         'support_type', 'target_staff', 'lecture_hours', 'coursework_hours', 'students', 'tal_code', 'tal_share',
     ];
 
-    /**
-     * 1 or 2: the current semester. Reads the fixture calendar until Part 3's
-     * CalendarModel exists; this is the one place that swap happens.
-     */
+    // The current term in short, for code that only needs one of its
+    // numbers. Since Phase 8 they read TermModel::current() (the published
+    // term in `terms`), not the fixture calendar.
+    //
+    // With NO published term there is no semester: the number falls back to
+    // 1, and the start and end to today and yesterday, so "from today to the
+    // end of the semester" is empty and nothing can be booked. Every writer
+    // refuses anyway (TermModel::assertWritable()).
+
+    /** 1 or 2: the current term's semester. */
     public static function semesterNumber(): int
     {
-        $name = WorkloadPrototypeData::currentSemester()['name'];   // 'Semester 1'
-        return str_ends_with($name, '2') ? 2 : 1;
+        return TermModel::current()['semester'] ?? 1;
     }
 
-    /** The first day of the current semester ('YYYY-MM-DD'), from the same calendar. */
+    /** The first day of the current term ('YYYY-MM-DD'). */
     public static function semesterStart(): string
     {
-        return WorkloadPrototypeData::currentSemester()['start'];
+        return TermModel::current()['start_date'] ?? date('Y-m-d');
     }
 
-    /**
-     * The last teaching day of the current semester ('YYYY-MM-DD'): the
-     * Friday of its final week (start + weeks*7 - 3 days). Reads the fixture
-     * calendar until Part 3's CalendarModel exists, like semesterNumber().
-     */
+    /** The last teaching day of the current term ('YYYY-MM-DD'): the Friday of its final week. */
     public static function semesterEnd(): string
     {
-        $sem = WorkloadPrototypeData::currentSemester();
-        return (new \DateTimeImmutable($sem['start']))
-            ->modify('+' . ($sem['weeks'] * 7 - 3) . ' days')
-            ->format('Y-m-d');
+        return TermModel::current()['end'] ?? date('Y-m-d', strtotime('-1 day'));
     }
 
     // ------------------------------------------------------------------
@@ -279,7 +292,7 @@ class CourseWorkloadModel
     }
 
     /**
-     * Every matrix row of one semester, one per course:
+     * Every matrix row of term $term (a TermModel term), one per course:
      *   ['code' => 'CS2201', 'name' => 'Data Structures & Algorithms', 'year' => 2, 'program' => 'CS',
      *    'lecturer' => 'PRM', 'lecturer_name' => 'Prof. R. Munasinghe',      the first lecturer
      *    'lecturers' => ['PRM'],                                              all of them ("A/B")
@@ -295,63 +308,97 @@ class CourseWorkloadModel
      *    'hours' => 30.0,       each instructor's semester hours (hoursFor)
      *    'tal_hours' => 0.0,    the TAL's semester hours (talHours)
      *    'target' => 5, 'target_is_default' => false, 'has_sessions' => true,
-     *    'instructors' => ['MAB', 'MKO'], 'notes' => {'MAB': 'Lab Lead'}]
+     *    'instructors' => ['MAB', 'MKO'], 'notes' => {'MAB': 'Lab Lead'},
+     *    'copy_from' => 'Semester 1 2025/26']   the term "Copy settings from last
+     *                           time" would copy from; null if none, and always
+     *                           null outside the current term
      *
      * The *_is_default flags say the value came from the default (the
      * timetable, or DEFAULT_TARGET), so the page can show it as such.
      *
-     * Four queries (the courses, their lecturers, their session hours, the
-     * people), joined up in PHP, so the number of queries does not grow with
-     * the rows.
+     * The current or a draft term lists every catalogue course of its
+     * semester; an archived term lists the rows it has (after the freeze, every
+     * course that ran), and its defaults are the frozen_* values instead of
+     * the timetable. The timetable is read by the term's semester number
+     * until Part 2 gives sessions a term_id.
+     *
+     * Five queries (the courses, their lecturers, their session hours, the
+     * people, the earlier terms' settings), joined up in PHP, so the number of
+     * queries does not grow with the rows.
      */
-    public function courses(int $semester): array
+    public function courses(array $term): array
     {
-        $pdo = Database::getConnection();
+        $pdo      = Database::getConnection();
+        $archived = $term['status'] === 'archived';
 
-        // 1. Every course of the semester, with the Coordinator's settings
-        //    (all NULL when there is no course_support row) and the TAL's name.
-        $stmt = $pdo->prepare(
-            "SELECT c.code, c.title, c.year_of_study, c.department,
+        // 1. The courses, with this term's settings (all NULL when a course
+        //    has no course_support row) and the TAL's name.
+        $columns = "c.code, c.title, c.year_of_study, c.department,
                     sup.support_type, sup.target_staff, sup.lecture_hours, sup.coursework_hours,
-                    sup.students, sup.tal_code, sup.tal_share, tal.name AS tal_name
-             FROM courses c
-             LEFT JOIN course_support sup ON sup.course_code = c.code
-             LEFT JOIN staff tal ON tal.code = sup.tal_code
-             WHERE c.semester = :sem
-             ORDER BY c.department, c.year_of_study, c.code"
-        );
-        $stmt->execute(['sem' => $semester]);
+                    sup.students, sup.tal_code, sup.tal_share, tal.name AS tal_name,
+                    sup.frozen_type, sup.frozen_lecture_hours, sup.frozen_coursework_hours";
+        if ($archived) {
+            // Only what the term itself recorded.
+            $stmt = $pdo->prepare(
+                "SELECT $columns
+                 FROM course_support sup
+                 JOIN courses c ON c.code = sup.course_code
+                 LEFT JOIN staff tal ON tal.code = sup.tal_code
+                 WHERE sup.term_id = :term
+                 ORDER BY c.department, c.year_of_study, c.code"
+            );
+            $stmt->execute(['term' => $term['id']]);
+        } else {
+            // Every catalogue course of the term's semester.
+            $stmt = $pdo->prepare(
+                "SELECT $columns
+                 FROM courses c
+                 LEFT JOIN course_support sup ON sup.term_id = :term AND sup.course_code = c.code
+                 LEFT JOIN staff tal ON tal.code = sup.tal_code
+                 WHERE c.semester = :sem
+                 ORDER BY c.department, c.year_of_study, c.code"
+            );
+            $stmt->execute(['term' => $term['id'], 'sem' => $term['semester']]);
+        }
         $courseRows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-        // 2. The lecturers in charge, from course_staff, in code order.
-        $stmt = $pdo->prepare(
+        // 2. The lecturers in charge, from course_staff, in code order. Every
+        //    course's (a short list); step 4 picks the ones it needs.
+        //    (course_staff has no term yet, so an archived term shows today's
+        //    lecturers until Part 2 makes it per term.)
+        $lecturers = [];   // course code => [['code' => 'HND', 'name' => …], …]
+        $rows = $pdo->query(
             "SELECT cs.course_code, s.code, s.name
              FROM course_staff cs
-             JOIN staff s   ON s.code = cs.staff_code
-             JOIN courses c ON c.code = cs.course_code
-             WHERE cs.assignment_role = 'lecturer' AND c.semester = :sem
+             JOIN staff s ON s.code = cs.staff_code
+             WHERE cs.assignment_role = 'lecturer'
              ORDER BY cs.course_code, s.code"
-        );
-        $stmt->execute(['sem' => $semester]);
-        $lecturers = [];   // course code => [['code' => 'HND', 'name' => …], …]
-        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+        )->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($rows as $r) {
             $lecturers[$r['course_code']][] = ['code' => $r['code'], 'name' => $r['name']];
         }
 
-        // 3. Weekly hours per course and session type. DISTINCT first, so a
-        //    lab taught in two rooms at the same time counts once: an
-        //    instructor attends one of the groups, not both.
-        $stmt = $pdo->prepare(
-            "SELECT t.course_code, t.session_type, SUM(t.duration_hours) AS hours
-             FROM (SELECT DISTINCT course_code, session_type, day_of_week, start_hour, duration_hours
-                   FROM timetable_sessions WHERE semester = :sem) t
-             GROUP BY t.course_code, t.session_type"
-        );
-        $stmt->execute(['sem' => $semester]);
+        // 3. Weekly hours per course and session type, from the timetable;
+        //    not for an archived term (it has its frozen values). DISTINCT
+        //    first, so a lab taught in two rooms at the same time counts once:
+        //    an instructor attends one of the groups, not both.
         $hoursByType = [];   // course code => [session type => hours a week]
-        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
-            $hoursByType[$r['course_code']][$r['session_type']] = (float) $r['hours'];
+        if (!$archived) {
+            $stmt = $pdo->prepare(
+                "SELECT t.course_code, t.session_type, SUM(t.duration_hours) AS hours
+                 FROM (SELECT DISTINCT course_code, session_type, day_of_week, start_hour, duration_hours
+                       FROM timetable_sessions WHERE semester = :sem) t
+                 GROUP BY t.course_code, t.session_type"
+            );
+            $stmt->execute(['sem' => $term['semester']]);
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+                $hoursByType[$r['course_code']][$r['session_type']] = (float) $r['hours'];
+            }
         }
+
+        // 3b. What "Copy settings from last time" would copy, per course
+        //     (previousSettings()): only for the current term.
+        $previous = $term['status'] === 'published' ? $this->previousSettings($term) : [];
 
         $courses = [];   // course code => row, so step 4 can find each row
         foreach ($courseRows as $r) {
@@ -359,9 +406,19 @@ class CourseWorkloadModel
             $types = $hoursByType[$code] ?? [];       // [] = no sessions this semester
             $lects = $lecturers[$code] ?? [];
 
-            // What the timetable says, used for every setting left at NULL.
-            $timetableLecture    = $types['lecture'] ?? 0.0;
-            $timetableCoursework = ($types['lab'] ?? 0.0) + ($types['practical'] ?? 0.0) + ($types['tutorial'] ?? 0.0);
+            // The defaults, used for every setting left at NULL: what the
+            // timetable says, or for an archived term what was frozen.
+            if ($archived) {
+                $timetableLecture    = (float) ($r['frozen_lecture_hours'] ?? 0);
+                $timetableCoursework = (float) ($r['frozen_coursework_hours'] ?? 0);
+                $defaultType         = $r['frozen_type'];
+                $hasSessions         = $timetableLecture + $timetableCoursework > 0;
+            } else {
+                $timetableLecture    = $types['lecture'] ?? 0.0;
+                $timetableCoursework = ($types['lab'] ?? 0.0) + ($types['practical'] ?? 0.0) + ($types['tutorial'] ?? 0.0);
+                $defaultType         = self::defaultType(array_keys($types));
+                $hasSessions         = $types !== [];
+            }
 
             $row = [
                 'code'          => $code,
@@ -372,7 +429,7 @@ class CourseWorkloadModel
                 'lecturer_name' => $lects[0]['name'] ?? '',
                 'lecturers'     => array_column($lects, 'code'),
 
-                'type'            => $r['support_type'] ?? self::defaultType(array_keys($types)),
+                'type'            => $r['support_type'] ?? $defaultType,
                 'type_is_default' => $r['support_type'] === null,
 
                 // Numbers, not strings: the JS adds hours up, and "3" + 2
@@ -391,11 +448,12 @@ class CourseWorkloadModel
 
                 'target'            => $r['target_staff'] === null ? self::DEFAULT_TARGET : (int) $r['target_staff'],
                 'target_is_default' => $r['target_staff'] === null,
-                'has_sessions'      => $types !== [],
+                'has_sessions'      => $hasSessions,
                 // Every row starts with these, so a row nobody is on yet still
                 // has the keys the JS reads.
                 'instructors' => [],
                 'notes'       => [],
+                'copy_from'   => isset($previous[$code]) ? $previous[$code]['term_label'] : null,
             ];
 
             // The "Course Workload" sheet's semester columns, then the hours
@@ -409,16 +467,18 @@ class CourseWorkloadModel
             $courses[$code] = $row;
         }
 
-        // 4. Everyone on those courses, oldest allocation first.
+        // 4. Everyone on those courses in this term, oldest allocation first.
         $stmt = $pdo->prepare(
             "SELECT ss.course_code, ss.staff_code, ss.note
              FROM course_support_staff ss
-             JOIN courses c ON c.code = ss.course_code
-             WHERE c.semester = :sem
+             WHERE ss.term_id = :term
              ORDER BY ss.assigned_at, ss.staff_code"
         );
-        $stmt->execute(['sem' => $semester]);
+        $stmt->execute(['term' => $term['id']]);
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            if (!isset($courses[$r['course_code']])) {
+                continue;   // not a course of this term's list (cannot happen after the freeze)
+            }
             $courses[$r['course_code']]['instructors'][] = $r['staff_code'];
             if ($r['note'] !== null) {
                 $courses[$r['course_code']]['notes'][$r['staff_code']] = $r['note'];
@@ -433,10 +493,10 @@ class CourseWorkloadModel
         return array_values($courses);
     }
 
-    /** One matrix row by course code, or null if it is not a course of $semester. */
-    public function course(int $semester, string $code): ?array
+    /** One matrix row by course code, or null if it is not a course of $term. */
+    public function course(array $term, string $code): ?array
     {
-        foreach ($this->courses($semester) as $c) {
+        foreach ($this->courses($term) as $c) {
             if ($c['code'] === $code) {
                 return $c;
             }
@@ -446,8 +506,8 @@ class CourseWorkloadModel
 
     /**
      * The timetable sessions $staff should see in their own calendar as an
-     * INSTRUCTOR: for every course of $semester they are on, the sessions
-     * that match the course's type:
+     * INSTRUCTOR: for every course of $term they are on, the sessions that
+     * match the course's type:
      *   Practicals  -> its lab and practical sessions
      *   Tutorials   -> its tutorial sessions
      *   Assignment Marking / Coordination / Not set -> none (that work is
@@ -456,13 +516,18 @@ class CourseWorkloadModel
      * their staff timetable can simply add these to the sessions it shows:
      *   ['course_code' => 'CS1101', 'course_name' => '…', 'day_of_week' => 'mon',
      *    'start_hour' => 8, 'duration_hours' => 2, 'session_type' => 'lab']
+     * An archived term has none: its sessions are not kept (until Part 2
+     * gives sessions a term_id), only its frozen hours.
      */
-    public function sessionsForInstructor(string $staff, int $semester): array
+    public function sessionsForInstructor(string $staff, array $term): array
     {
+        if ($term['status'] === 'archived') {
+            return [];
+        }
         $attends = self::ATTENDS;
 
         $wanted = [];   // course code => session types to show
-        foreach ($this->courses($semester) as $c) {
+        foreach ($this->courses($term) as $c) {
             if (in_array($staff, $c['instructors'], true) && isset($attends[$c['type'] ?? ''])) {
                 $wanted[$c['code']] = $attends[$c['type']];
             }
@@ -474,7 +539,7 @@ class CourseWorkloadModel
         // Every session of those courses; keep the matching types in PHP.
         // One placeholder per course code (:c0, :c1, …).
         $placeholders = [];
-        $params = ['sem' => $semester];
+        $params = ['sem' => $term['semester']];
         foreach (array_keys($wanted) as $i => $code) {
             $placeholders[] = ':c' . $i;
             $params['c' . $i] = $code;
@@ -506,7 +571,7 @@ class CourseWorkloadModel
     }
 
     /**
-     * $staff's courses this semester, for their My Workload page: one row per
+     * $staff's courses in term $term, for their My Workload page: one row per
      * course they instruct, and one per course they lecture as TAL/TI.
      *   ['code' => 'CS1101', 'name' => '…', 'credits' => 3, 'year' => 1, 'program' => 'CS',
      *    'lecturers' => [['code' => 'DSC', 'name' => '…']],
@@ -523,10 +588,10 @@ class CourseWorkloadModel
      *    'session_hours' => 3.0]        those sessions' hours a week
      * The numbers are the same ones the Coordinator's By staff view adds up.
      */
-    public function forStaff(string $staff, int $semester): array
+    public function forStaff(string $staff, array $term): array
     {
         $pdo     = Database::getConnection();
-        $courses = $this->courses($semester);
+        $courses = $this->courses($term);
         $names   = array_column($this->roster(), 'name', 'code');
 
         // The courses this person is on, as instructor or as TAL.
@@ -559,7 +624,7 @@ class CourseWorkloadModel
 
         // The sessions they attend, grouped by course.
         $sessions = [];
-        foreach ($this->sessionsForInstructor($staff, $semester) as $s) {
+        foreach ($this->sessionsForInstructor($staff, $term) as $s) {
             $sessions[$s['course_code']][] = [
                 'day'            => $s['day_of_week'],
                 'start_hour'     => $s['start_hour'],
@@ -734,13 +799,18 @@ class CourseWorkloadModel
     // Writes: who is on a course
     // ------------------------------------------------------------------
 
-    /** Puts $staff on course $course. False if the course does not exist or the save failed. */
+    /**
+     * Puts $staff on course $course in the current term. False if the course
+     * does not exist or the save failed.
+     * @throws \DomainException no published term (every writer below too)
+     */
     public function assign(string $course, string $staff, string $actor): bool
     {
-        $pdo = Database::getConnection();
+        $term = $this->writableTerm();
+        $pdo  = Database::getConnection();
         $pdo->beginTransaction();
         try {
-            $snap = $this->courseSnapshot($pdo, $course);
+            $snap = $this->courseSnapshot($pdo, $course, $term);
             if ($snap === null) {
                 $pdo->rollBack();
                 return false;
@@ -760,10 +830,11 @@ class CourseWorkloadModel
     /** Takes $staff off course $course. False if they were not on it. */
     public function unassign(string $course, string $staff, string $actor, string $note = ''): bool
     {
-        $pdo = Database::getConnection();
+        $term = $this->writableTerm();
+        $pdo  = Database::getConnection();
         $pdo->beginTransaction();
         try {
-            $snap = $this->courseSnapshot($pdo, $course);
+            $snap = $this->courseSnapshot($pdo, $course, $term);
             if ($snap === null || !$this->doUnassign($pdo, $snap, $staff, $actor, $note)) {
                 $pdo->rollBack();
                 WorkloadNotifier::discard();
@@ -786,10 +857,11 @@ class CourseWorkloadModel
      */
     public function move(string $course, string $from, string $to, string $actor): bool
     {
-        $pdo = Database::getConnection();
+        $term = $this->writableTerm();
+        $pdo  = Database::getConnection();
         $pdo->beginTransaction();
         try {
-            $snap = $this->courseSnapshot($pdo, $course);
+            $snap = $this->courseSnapshot($pdo, $course, $term);
             if ($snap === null || !$this->doUnassign($pdo, $snap, $from, $actor, 'moved to ' . $to)) {
                 $pdo->rollBack();
                 WorkloadNotifier::discard();
@@ -816,7 +888,7 @@ class CourseWorkloadModel
      */
     public function setType(string $course, ?string $type, string $actor): void
     {
-        $this->saveSettings($course, ['support_type' => $type], $actor);
+        $this->saveSettings($this->writableTerm(), $course, ['support_type' => $type], $actor);
     }
 
     /**
@@ -826,7 +898,7 @@ class CourseWorkloadModel
      */
     public function setTarget(string $course, ?int $target, string $actor): void
     {
-        $this->saveSettings($course, ['target_staff' => $target], $actor);
+        $this->saveSettings($this->writableTerm(), $course, ['target_staff' => $target], $actor);
     }
 
     /**
@@ -838,7 +910,7 @@ class CourseWorkloadModel
      */
     public function setHours(string $course, array $values, string $actor): void
     {
-        $this->saveSettings($course, [
+        $this->saveSettings($this->writableTerm(), $course, [
             'lecture_hours'    => $values['lecture_hours'],
             'coursework_hours' => $values['coursework_hours'],
             'students'         => $values['students'],
@@ -848,14 +920,15 @@ class CourseWorkloadModel
     }
 
     /**
-     * Saves some columns of $course's course_support row, creating the row if
-     * it has none. $values is column => value, for example
+     * Saves some columns of $course's course_support row in $term, creating
+     * the row if it has none. $values is column => value, for example
      * ['support_type' => 'tutorials'].
      *
      * Two statements:
      *   1. INSERT ... ON DUPLICATE KEY UPDATE: "insert, or update if the
-     *      course already has a row" (course_code is the primary key). Only
-     *      the columns in $values change; the others keep what they had.
+     *      course already has a row in this term" ((term_id, course_code) is
+     *      the primary key). Only the columns in $values change; the others
+     *      keep what they had.
      *   2. If every setting is now NULL, the row holds nothing but defaults,
      *      so it is deleted (a row exists only when something was changed).
      * No transaction: each statement is safe on its own, and step 2 can run
@@ -865,7 +938,7 @@ class CourseWorkloadModel
      * must be in SETTING_COLUMNS: they come from this class, never from the
      * request. The VALUES are bound as usual.
      */
-    private function saveSettings(string $course, array $values, string $actor): void
+    private function saveSettings(array $term, string $course, array $values, string $actor): void
     {
         $columns = array_keys($values);
         foreach ($columns as $column) {
@@ -880,18 +953,166 @@ class CourseWorkloadModel
 
         $pdo = Database::getConnection();
         $pdo->prepare(
-            "INSERT INTO course_support (course_code, set_by, " . implode(', ', $columns) . ")
-             VALUES (:course, :by, " . implode(', ', $placeholders) . ")
+            "INSERT INTO course_support (term_id, course_code, set_by, " . implode(', ', $columns) . ")
+             VALUES (:term, :course, :by, " . implode(', ', $placeholders) . ")
              ON DUPLICATE KEY UPDATE set_by = VALUES(set_by), " . implode(', ', $updates)
-        )->execute(['course' => $course, 'by' => $actor] + $values);
+        )->execute(['term' => $term['id'], 'course' => $course, 'by' => $actor] + $values);
 
+        // (A row with frozen values is never deleted; only an archived term
+        // has those, and nothing writes to an archived term.)
         $pdo->prepare(
             "DELETE FROM course_support
-             WHERE course_code = :course
+             WHERE term_id = :term AND course_code = :course
                AND support_type IS NULL AND target_staff IS NULL
                AND lecture_hours IS NULL AND coursework_hours IS NULL
-               AND students IS NULL AND tal_code IS NULL AND tal_share IS NULL"
-        )->execute(['course' => $course]);
+               AND students IS NULL AND tal_code IS NULL AND tal_share IS NULL
+               AND frozen_type IS NULL AND frozen_lecture_hours IS NULL AND frozen_coursework_hours IS NULL"
+        )->execute(['term' => $term['id'], 'course' => $course]);
+    }
+
+    // ------------------------------------------------------------------
+    // Writes: a new term (Phase 8)
+    // ------------------------------------------------------------------
+
+    /**
+     * "Copy settings from last time": for course $course, or for every course
+     * of the current term when $course is null, copies what the Coordinator
+     * SET the most recent earlier time the course ran (previousSettings()):
+     * type, target, lecture / coursework hours, students, TAL and share.
+     *
+     * The seven columns are copied as they were, NULL included: a value that
+     * followed the timetable then follows the NEW timetable now. The frozen_*
+     * values are never copied. Nobody is allocated: people are never copied.
+     * A TAL who is no longer an active junior, or is paused, is left out (with
+     * a note), the same people setHours() would refuse.
+     *
+     * Overwrites the current term's settings of those courses, in ONE
+     * transaction: all of them change, or (on an error) none.
+     * Returns:
+     *   ['copied'  => ['CS3302' => 'Semester 1 2025/26', …],   course => from
+     *    'nothing' => ['CS3303', …],      no earlier term had anything set
+     *    'notes'   => ['TSS is paused, so CS1102 was copied without its TAL.']]
+     * The controller checks that $course is a row of the current term.
+     * @throws \DomainException no published term
+     */
+    public function copySettings(?string $course, string $actor): array
+    {
+        $term     = $this->writableTerm();
+        $previous = $this->previousSettings($term);
+        $codes    = $course !== null ? [$course] : array_column($this->courses($term), 'code');
+
+        // Who may be a TAL: active juniors who are not paused (roster()).
+        $usable = [];
+        foreach ($this->roster() as $r) {
+            $usable[$r['code']] = $r['active'] && !$r['paused'];
+        }
+
+        $out = ['copied' => [], 'nothing' => [], 'notes' => []];
+        $pdo = Database::getConnection();
+        $pdo->beginTransaction();
+        try {
+            foreach ($codes as $code) {
+                if (!isset($previous[$code])) {
+                    $out['nothing'][] = $code;
+                    continue;
+                }
+                $p = $previous[$code];
+                $values = [];
+                foreach (self::SETTING_COLUMNS as $column) {
+                    $values[$column] = $p[$column];
+                }
+                if ($values['tal_code'] !== null && !($usable[$values['tal_code']] ?? false)) {
+                    $out['notes'][] = $values['tal_code'] . ' is no longer available as a TAL, so '
+                                    . $code . ' was copied without its TAL.';
+                    $values['tal_code']  = null;
+                    $values['tal_share'] = null;
+                }
+                $this->saveSettings($term, $code, $values, $actor);
+                $out['copied'][$code] = $p['term_label'];
+            }
+            $pdo->commit();
+        } catch (\Throwable $e) {
+            $pdo->rollBack();
+            throw $e;
+        }
+        return $out;
+    }
+
+    /**
+     * TermModel::publish()'s hook: closes the old term's Workload and opens
+     * the new one, inside publish()'s transaction (hence $pdo, and no
+     * transaction of its own). Runs BEFORE the statuses change, so $old is
+     * still the published term and courses($old) still reads the timetable.
+     *   1. FREEZE $old: for every course of it, write what the TIMETABLE
+     *      gives it now (the defaults its settings override: the type its
+     *      sessions suggest, its lecture and coursework hours a week) into
+     *      frozen_*, inserting a row for a course that had none. From now on
+     *      the archived term reads `setting ?? frozen`, which is exactly what
+     *      the matrix showed, and never the timetable again.
+     *   2. Cancel $old's still-pending duty requests: the semester they were
+     *      for is over ("The semester ended before it was decided.").
+     *   3. course_staff's instructor rows mirror the current term (D2): empty
+     *      them and rebuild them from $new's allocations, which for a new
+     *      term is nobody.
+     * Nothing else is deleted, and no History row is touched.
+     * $old is null the very first time a term is published.
+     * Returns what it did, for the caller or a test:
+     *   ['frozen' => 15, 'cancelled' => 2, 'instructors' => 0]
+     */
+    public function onTermPublished(PDO $pdo, ?array $old, array $new): array
+    {
+        $done = ['frozen' => 0, 'cancelled' => 0, 'instructors' => 0];
+
+        if ($old !== null) {
+            // 1. Freeze.
+            $freeze = $pdo->prepare(
+                "INSERT INTO course_support (term_id, course_code, frozen_type, frozen_lecture_hours, frozen_coursework_hours)
+                 VALUES (:term, :course, :type, :lecture, :coursework)
+                 ON DUPLICATE KEY UPDATE frozen_type = VALUES(frozen_type),
+                                         frozen_lecture_hours = VALUES(frozen_lecture_hours),
+                                         frozen_coursework_hours = VALUES(frozen_coursework_hours)"
+            );
+            // The timetable's type per course (defaultType() of its session
+            // types), the default a Coordinator's type overrides.
+            $stmt = $pdo->prepare("SELECT DISTINCT course_code, session_type FROM timetable_sessions WHERE semester = :sem");
+            $stmt->execute(['sem' => $old['semester']]);
+            $sessionTypes = [];   // course code => ['lecture', 'lab', …]
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+                $sessionTypes[$r['course_code']][] = $r['session_type'];
+            }
+
+            foreach ($this->courses($old) as $c) {
+                $freeze->execute([
+                    'term'       => $old['id'],
+                    'course'     => $c['code'],
+                    'type'       => self::defaultType($sessionTypes[$c['code']] ?? []),
+                    'lecture'    => $c['timetable_lecture_hours'],
+                    'coursework' => $c['timetable_coursework_hours'],
+                ]);
+                $done['frozen']++;
+            }
+
+            // 2. Its pending requests.
+            $cancel = $pdo->prepare(
+                "UPDATE duty_requests
+                 SET status = 'cancelled', decided_at = NOW(),
+                     decision_note = 'The semester ended before it was decided.'
+                 WHERE term_id = :term AND status = 'pending'"
+            );
+            $cancel->execute(['term' => $old['id']]);
+            $done['cancelled'] = $cancel->rowCount();
+        }
+
+        // 3. The instructor mirror follows the new current term.
+        $pdo->exec("DELETE FROM course_staff WHERE assignment_role = 'instructor'");
+        $mirror = $pdo->prepare(
+            "INSERT IGNORE INTO course_staff (course_code, staff_code, assignment_role)
+             SELECT course_code, staff_code, 'instructor' FROM course_support_staff WHERE term_id = :term"
+        );
+        $mirror->execute(['term' => $new['id']]);
+        $done['instructors'] = $mirror->rowCount();
+
+        return $done;
     }
 
     // ------------------------------------------------------------------
@@ -931,11 +1152,16 @@ class CourseWorkloadModel
      */
     public function releaseStaff(PDO $pdo, string $staff, string $actor): void
     {
-        $stmt = $pdo->prepare("SELECT course_code FROM course_support_staff WHERE staff_code = :staff");
-        $stmt->execute(['staff' => $staff]);
-        foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $course) {
-            $snap = $this->courseSnapshot($pdo, $course);
-            $this->doUnassign($pdo, $snap, $staff, $actor, 'account deactivated');
+        // The current term's courses only: past terms keep who was on them.
+        // With no published term there is nothing current to release.
+        $term = TermModel::current();
+        if ($term !== null) {
+            $stmt = $pdo->prepare("SELECT course_code FROM course_support_staff WHERE term_id = :term AND staff_code = :staff");
+            $stmt->execute(['term' => $term['id'], 'staff' => $staff]);
+            foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $course) {
+                $snap = $this->courseSnapshot($pdo, $course, $term);
+                $this->doUnassign($pdo, $snap, $staff, $actor, 'account deactivated');
+            }
         }
 
         // And every duty from today on (Phase 3). Past duties keep them.
@@ -947,24 +1173,69 @@ class CourseWorkloadModel
     // ------------------------------------------------------------------
 
     /**
-     * What the History entry needs to know about a course, copied at the
-     * moment of the change: code, title, the lecturer, and its type label
-     * right now ("Practicals", or "Not set"). Null if the course does not
-     * exist.
+     * The term every write goes to: the current one. Throws (-> 409) if no
+     * term is published, through the one shared guard.
+     * @throws \DomainException
      */
-    private function courseSnapshot(PDO $pdo, string $course): ?array
+    private function writableTerm(): array
+    {
+        $term = TermModel::current();
+        TermModel::assertWritable($term);
+        return $term;
+    }
+
+    /**
+     * What "Copy settings from last time" would copy, per course: the
+     * settings of the most recent EARLIER term (by start date, published or
+     * archived, never a draft) in which the Coordinator set something for it.
+     *   ['CS3302' => ['support_type' => 'tutorials', 'target_staff' => null, …,
+     *                 'term_label' => 'Semester 1 2025/26'], …]
+     * A course whose earlier rows hold only frozen values (nothing was set)
+     * is left out: there is nothing to copy.
+     */
+    private function previousSettings(array $term): array
+    {
+        $stmt = Database::getConnection()->prepare(
+            "SELECT sup.course_code, sup." . implode(', sup.', self::SETTING_COLUMNS) . ",
+                    t.academic_year, t.semester
+             FROM course_support sup
+             JOIN terms t ON t.id = sup.term_id
+             WHERE t.start_date < :start AND t.status IN ('published', 'archived')
+               AND (sup." . implode(' IS NOT NULL OR sup.', self::SETTING_COLUMNS) . " IS NOT NULL)
+             ORDER BY t.start_date DESC"
+        );
+        $stmt->execute(['start' => $term['start_date']]);
+
+        $out = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            // Newest first, so the first row per course is the latest.
+            if (!isset($out[$r['course_code']])) {
+                $r['term_label'] = TermModel::label($r);
+                $out[$r['course_code']] = $r;
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * What the History entry needs to know about a course, copied at the
+     * moment of the change: code, title, the lecturer, its type label in
+     * $term right now ("Practicals", or "Not set"), and the term. Null if the
+     * course does not exist.
+     */
+    private function courseSnapshot(PDO $pdo, string $course, array $term): ?array
     {
         $stmt = $pdo->prepare(
-            "SELECT c.code, c.title, c.semester, l.code AS lecturer, l.name AS lecturer_name,
+            "SELECT c.code, c.title, l.code AS lecturer, l.name AS lecturer_name,
                     sup.support_type
              FROM courses c
-             LEFT JOIN course_support sup ON sup.course_code = c.code
+             LEFT JOIN course_support sup ON sup.term_id = :term AND sup.course_code = c.code
              LEFT JOIN staff l ON l.code = (
                  SELECT MIN(cs.staff_code) FROM course_staff cs
                  WHERE cs.course_code = c.code AND cs.assignment_role = 'lecturer')
              WHERE c.code = :course"
         );
-        $stmt->execute(['course' => $course]);
+        $stmt->execute(['term' => $term['id'], 'course' => $course]);
         $snap = $stmt->fetch(PDO::FETCH_ASSOC);
         if ($snap === false) {
             return null;
@@ -976,10 +1247,12 @@ class CourseWorkloadModel
             $types = $pdo->prepare(
                 "SELECT DISTINCT session_type FROM timetable_sessions WHERE course_code = :course AND semester = :sem"
             );
-            $types->execute(['course' => $course, 'sem' => $snap['semester']]);
+            $types->execute(['course' => $course, 'sem' => $term['semester']]);
             $type = self::defaultType($types->fetchAll(PDO::FETCH_COLUMN));
         }
         $snap['type_label'] = self::typeLabel($type);
+        $snap['term_id']    = $term['id'];
+        $snap['term_label'] = $term['label'];
         return $snap;
     }
 
@@ -991,8 +1264,8 @@ class CourseWorkloadModel
     private function doAssign(PDO $pdo, array $snap, string $staff, string $actor): void
     {
         $pdo->prepare(
-            "INSERT INTO course_support_staff (course_code, staff_code, assigned_by) VALUES (:course, :staff, :by)"
-        )->execute(['course' => $snap['code'], 'staff' => $staff, 'by' => $actor]);
+            "INSERT INTO course_support_staff (term_id, course_code, staff_code, assigned_by) VALUES (:term, :course, :staff, :by)"
+        )->execute(['term' => $snap['term_id'], 'course' => $snap['code'], 'staff' => $staff, 'by' => $actor]);
 
         // IGNORE: if they are this course's lecturer, that row stays as it is.
         $pdo->prepare(
@@ -1012,8 +1285,8 @@ class CourseWorkloadModel
      */
     private function doUnassign(PDO $pdo, array $snap, string $staff, string $actor, string $note): bool
     {
-        $del = $pdo->prepare("DELETE FROM course_support_staff WHERE course_code = :course AND staff_code = :staff");
-        $del->execute(['course' => $snap['code'], 'staff' => $staff]);
+        $del = $pdo->prepare("DELETE FROM course_support_staff WHERE term_id = :term AND course_code = :course AND staff_code = :staff");
+        $del->execute(['term' => $snap['term_id'], 'course' => $snap['code'], 'staff' => $staff]);
         if ($del->rowCount() === 0) {
             return false;
         }
@@ -1034,6 +1307,8 @@ class CourseWorkloadModel
     private function logCourseEvent(array $snap, string $staff, string $how, ?string $note, string $actor): void
     {
         (new AllocationLogModel())->record([
+            'term_id'       => $snap['term_id'],
+            'term_label'    => $snap['term_label'],
             'kind'          => 'course',
             'event_date'    => date('Y-m-d'),   // PHP and MySQL share a timezone (Database::init)
             'staff_code'    => $staff,

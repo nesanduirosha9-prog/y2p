@@ -32,6 +32,14 @@ use PDO;
 //      action, so e.g. a cover swap's remove + add happen together or not at
 //      all. Same pattern as CourseWorkloadModel's doAssign()/doUnassign().
 //
+// PER TERM (Phase 8, 2026-11-28): every duty belongs to a semester term
+// (duties.term_id, terms 030). create() puts a new duty in the CURRENT term;
+// cancel() / addAssignment() / removeAssignment() refuse a duty of any other
+// term (assertCurrent(): \DomainException, which the controller turns into a
+// 409), so a past term's duties never change. The reads stay by DATE (the
+// board and the calendars ask for a week), and every duty carries its term,
+// which its History rows copy.
+//
 // The teaching day, the same rules the Timetable Officer's session form uses
 // (timetable_officer/TimetableSessionsController DAY_START / LUNCH / DAY_END):
 //   - nothing starts before 8 AM
@@ -104,7 +112,8 @@ class DutyModel
      *    'start_hour' => 10, 'duration_hours' => 2, 'headcount' => 3,
      *    'assigned' => ['TMF', 'MEM', 'MNA'],
      *    'via' => {'TMF': {'how': 'auto', 'note': ''}, …},
-     *    'week_no' => 1, 'weeks' => 1, 'series' => null]
+     *    'week_no' => 1, 'weeks' => 1, 'series' => null,
+     *    'term_id' => '…202611', 'term_label' => 'Semester 1 2026/27']
      * `assigned` and `via` list people in the order they were put on it.
      *
      * @param string $from 'YYYY-MM-DD'
@@ -189,15 +198,17 @@ class DutyModel
     {
         $pdo = Database::getConnection();
 
-        // 1. The duties, with the course title and the requester's name.
+        // 1. The duties, with the course title, the requester's name and the
+        //    term they belong to.
         $stmt = $pdo->prepare(
             "SELECT d.id, d.request_id, d.requester_code, r.name AS requester_name,
                     d.course_code, c.title AS course_name, d.title, d.room_code,
                     d.duty_date, d.start_hour, d.duration_hours, d.headcount,
-                    d.week_no, d.weeks
+                    d.week_no, d.weeks, d.term_id, t.academic_year, t.semester
              FROM duties d
              JOIN courses c ON c.code = d.course_code
              JOIN staff   r ON r.code = d.requester_code
+             JOIN terms   t ON t.id = d.term_id
              WHERE $where
              ORDER BY d.duty_date, d.start_hour, d.id"
         );
@@ -255,6 +266,8 @@ class DutyModel
                 // The request this duty came from: the weeks of one weekly
                 // request share it. Null for a duty created by hand.
                 'series'         => $r['request_id'],
+                'term_id'        => $r['term_id'],
+                'term_label'     => TermModel::label($r),
             ];
         }
         return $duties;
@@ -274,17 +287,23 @@ class DutyModel
      * A duty added by hand has no request (request_id null, week 1 of 1).
      * The caller has checked the values; the CHECKs in 046 (8 AM to 5 PM,
      * not through 12-1) refuse anything that slips through.
+     * The duty goes into the CURRENT term.
+     * @throws \DomainException no published term
      */
     public function create(PDO $pdo, array $d, string $actor): array
     {
+        $term = TermModel::current();
+        TermModel::assertWritable($term);
+
         $id = Uuid::v4();
         $pdo->prepare(
-            "INSERT INTO duties (id, request_id, requester_code, course_code, title, room_code,
+            "INSERT INTO duties (id, term_id, request_id, requester_code, course_code, title, room_code,
                                  duty_date, start_hour, duration_hours, headcount, week_no, weeks, created_by)
-             VALUES (:id, :request, :requester, :course, :title, :room,
+             VALUES (:id, :term, :request, :requester, :course, :title, :room,
                      :date, :start, :duration, :headcount, :week_no, :weeks, :by)"
         )->execute([
             'id'        => $id,
+            'term'      => $term['id'],
             'request'   => $d['request_id'],
             'requester' => $d['requester'],
             'course'    => $d['course'],
@@ -310,9 +329,11 @@ class DutyModel
      * done), then the duty is deleted; its duty_assignments rows go with it
      * (ON DELETE CASCADE). Returns the codes of the people who were on it,
      * so the controller can tell them.
+     * @throws \DomainException the duty is not in the current term
      */
     public function cancel(PDO $pdo, array $duty, string $actor): array
     {
+        self::assertCurrent($duty);
         foreach ($duty['assigned'] as $code) {
             $this->logDutyEvent($duty, $code, 'cancelled', 'duty cancelled', $actor);
             WorkloadNotifier::queue($code, 'Duty cancelled', WorkloadNotifier::dutyLine($duty), 'warning');
@@ -342,9 +363,11 @@ class DutyModel
      * the same person would break the primary key (duty_id, staff_code).
      *
      * @param array $duty a duty in the between()/find() shape
+     * @throws \DomainException the duty is not in the current term
      */
     public function addAssignment(PDO $pdo, array $duty, string $code, string $how, string $note, string $actor): void
     {
+        self::assertCurrent($duty);
         $pdo->prepare(
             "INSERT INTO duty_assignments (duty_id, staff_code, how, note, assigned_by)
              VALUES (:duty, :staff, :how, :note, :by)"
@@ -364,9 +387,11 @@ class DutyModel
      * Takes $code off $duty and writes a 'removed' History row with $note
      * (e.g. "removed by hand", "Sick leave — covered by MEQ"). Returns false,
      * and changes nothing, if they were not on it.
+     * @throws \DomainException the duty is not in the current term
      */
     public function removeAssignment(PDO $pdo, array $duty, string $code, string $note, string $actor): bool
     {
+        self::assertCurrent($duty);
         $del = $pdo->prepare("DELETE FROM duty_assignments WHERE duty_id = :duty AND staff_code = :staff");
         $del->execute(['duty' => $duty['id'], 'staff' => $code]);
         if ($del->rowCount() === 0) {
@@ -380,18 +405,24 @@ class DutyModel
 
     /**
      * For a deactivated account (called from CourseWorkloadModel::
-     * releaseStaff()): takes $staff off every duty dated today or later.
-     * Past duties keep them, because they did do those.
+     * releaseStaff()): takes $staff off every duty of the current term dated
+     * today or later. Past duties keep them, because they did do those, and
+     * so do other terms' duties (those cannot be changed). With no published
+     * term there is nothing to release.
      */
     public function releaseFuture(PDO $pdo, string $staff, string $actor): void
     {
+        $term = TermModel::current();
+        if ($term === null) {
+            return;
+        }
         $stmt = $pdo->prepare(
             "SELECT a.duty_id
              FROM duty_assignments a
              JOIN duties d ON d.id = a.duty_id
-             WHERE a.staff_code = :staff AND d.duty_date >= CURDATE()"
+             WHERE a.staff_code = :staff AND d.term_id = :term AND d.duty_date >= CURDATE()"
         );
-        $stmt->execute(['staff' => $staff]);
+        $stmt->execute(['staff' => $staff, 'term' => $term['id']]);
 
         foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $dutyId) {
             $duty = $this->find($dutyId);
@@ -400,14 +431,33 @@ class DutyModel
     }
 
     /**
-     * One kind = 'duty' History row. The event is dated on the DUTY's date,
-     * not today, so History files it under the week the duty happens in.
+     * The guard for changing a duty: there must be a published term (the
+     * shared TermModel::assertWritable()), and the duty must belong to it.
+     * A past term's duty is never changed, even one dated in the future.
+     * @throws \DomainException
+     */
+    private static function assertCurrent(array $duty): void
+    {
+        $term = TermModel::current();
+        TermModel::assertWritable($term);
+        if ($duty['term_id'] !== $term['id']) {
+            throw new \DomainException('This duty belongs to ' . $duty['term_label']
+                . ', not the current semester, so it can\'t be changed.');
+        }
+    }
+
+    /**
+     * One kind = 'duty' History row, filed under the duty's own term. The
+     * event is dated on the DUTY's date, not today, so History files it under
+     * the week the duty happens in.
      * The course, lecturer, title and time are copied in, so the row still
      * reads correctly if the duty is changed or deleted later.
      */
     private function logDutyEvent(array $duty, string $code, string $how, string $note, string $actor): void
     {
         (new AllocationLogModel())->record([
+            'term_id'        => $duty['term_id'],
+            'term_label'     => $duty['term_label'],
             'kind'           => 'duty',
             'event_date'     => $duty['date'],
             'staff_code'     => $code,

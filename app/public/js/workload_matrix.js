@@ -427,6 +427,9 @@
             </tr>`).join('');
 
         el('wmHoursEmpty').hidden = list.length > 0;
+        // "Copy all from last time" (Coordinator, current term): only when
+        // some course ran before with something set (copy_from, Phase 8).
+        if (el('wmCopyAll')) el('wmCopyAll').hidden = !courses.some(c => c.copy_from);
         const filtered = hoursState.search || hoursState.year !== 'all' || hoursState.program !== 'all' || hoursState.type !== 'all';
         el('wmHoursClear').hidden = !filtered;
         el('wmHoursCount').textContent = filtered
@@ -704,6 +707,64 @@
                 toast(c.code + '’s hours saved');
             })
             .finally(() => pending.delete(key));
+    }
+
+    /**
+     * "Copy settings from last time" for one course (Phase 8): after "Are
+     * you sure?", POST /workload/courses/{code}/copy-settings. The server
+     * answers with the row as it is now, the term it copied from, and any
+     * notes (a TAL who could not be copied). Nobody is allocated.
+     */
+    function copyOne(courseId) {
+        const c = courses.find(x => x._id === courseId);
+        if (!c || !c.copy_from) return Promise.resolve(false);
+        const key = courseId + '|copy';
+        if (pending.has(key)) return Promise.resolve(false);
+        return ttConfirm(c.code + '’s type, target, weekly hours, students and TAL will be replaced by what was set in ' +
+                         c.copy_from + '. Nobody is allocated or removed.',
+                         { title: 'Copy ' + c.code + ' from ' + c.copy_from + '?', confirmText: 'Copy' })
+            .then(ok => {
+                if (!ok) return false;
+                pending.add(key);
+                return sendJson('POST', '/workload/courses/' + encodeURIComponent(c.code) + '/copy-settings')
+                    .then(res => {
+                        replaceRow(c, res.course);
+                        render();
+                        toast(c.code + ': settings copied from ' + res.from);
+                        res.notes.forEach(n => toast(n, 'warning'));
+                        return true;
+                    })
+                    .catch(err => { toast(err.message, 'warning'); return false; })
+                    .finally(() => pending.delete(key));
+            });
+    }
+
+    /** The same for every course of the term, in one go (POST /workload/courses/copy-settings). */
+    function copyAll() {
+        const key = 'all|copy';
+        if (pending.has(key)) return Promise.resolve(false);
+        const n = courses.filter(c => c.copy_from).length;
+        return ttConfirm('The settings of ' + n + ' course' + (n === 1 ? '' : 's') + ' will be replaced by what was set the last time each one ran ' +
+                         '(type, target, weekly hours, students and TAL). Nobody is allocated or removed.',
+                         { title: 'Copy all from last time?', confirmText: 'Copy all' })
+            .then(ok => {
+                if (!ok) return false;
+                pending.add(key);
+                return sendJson('POST', '/workload/courses/copy-settings')
+                    .then(res => {
+                        res.courses.forEach(fresh => {
+                            const c = courses.find(x => x.code === fresh.code);
+                            if (c) replaceRow(c, fresh);
+                        });
+                        render();
+                        const copied = Object.keys(res.copied).length;
+                        toast('Settings copied for ' + copied + ' course' + (copied === 1 ? '' : 's') + '.');
+                        res.notes.forEach(n => toast(n, 'warning'));
+                        return true;
+                    })
+                    .catch(err => { toast(err.message, 'warning'); return false; })
+                    .finally(() => pending.delete(key));
+            });
     }
 
     /**
@@ -1047,6 +1108,10 @@
             `<option value="${esc(s.code)}"${s.code === c.tal ? ' selected' : ''}>${esc(s.code + ' — ' + s.name)}${s.paused ? ' (paused)' : ''}</option>`).join('');
         el('wmHoursShare').value = c.tal_share === null ? '' : c.tal_share;
 
+        // "Copy from <last time>" at the top, when this course has it (Phase 8).
+        el('wmHoursCopyRow').hidden = !c.copy_from;
+        el('wmHoursCopyFrom').textContent = c.copy_from || '';
+
         el('wmHoursError').hidden = true;
         renderHoursPreview();
         el('wmHoursModal').hidden = false;
@@ -1275,6 +1340,15 @@
         el('wmHoursClose').addEventListener('click', closeHours);
         el('wmHoursCancel').addEventListener('click', closeHours);
         hoursModal.addEventListener('click', e => { if (e.target === hoursModal) closeHours(); });
+
+        // Copy from last time: close the editor (the copy replaces what it
+        // shows), then ask and copy. The table redraws from the server's row.
+        el('wmHoursCopy').addEventListener('click', () => {
+            const id = hoursCourse && hoursCourse._id;
+            closeHours();
+            if (id) copyOne(id);
+        });
+        el('wmCopyAll').addEventListener('click', () => copyAll());
 
         // Save (or Enter in a box): send all five values. An empty box is
         // sent as null (the default). The server checks every value; its

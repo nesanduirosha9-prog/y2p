@@ -38,6 +38,15 @@ $panel = fn(string ...$t) => in_array($tab, $t, true) ? '' : 'hidden';
 
 <div class="wm-hub" id="wmHub" data-tab="<?= htmlspecialchars($tab) ?>">
 
+    <?php
+    // Which semester (Phase 8): the picker and, for any term but the current
+    // one, a read-only banner. $term / $isCurrentTerm / $terms come from
+    // WorkloadController::distribution(); the tab is kept when switching.
+    $termBase = '/workload/distribution';
+    $termTab  = $tab;
+    require __DIR__ . '/components/term_picker.php';
+    ?>
+
     <?php if (count($tabs) > 1): ?>
     <nav class="sched-nav-tabs hub-tabs" id="hubTabs" role="tablist">
         <button type="button" class="sched-nav-tab" data-tab="allocations" role="tab">
@@ -269,6 +278,15 @@ $panel = fn(string ...$t) => in_array($tab, $t, true) ? '' : 'hidden';
                     <button type="button" class="btn-ghost wm-clear" id="wmHoursClear" hidden>
                         <i class="fa-solid fa-xmark"></i> Clear
                     </button>
+                    <?php if ($canEdit): ?>
+                    <!-- Phase 8: every course's settings from the last time it
+                         ran (POST /workload/courses/copy-settings). Shown by
+                         workload_matrix.js only when some course has them. -->
+                    <button type="button" class="btn-ghost wm-copy-all" id="wmCopyAll" hidden
+                            title="Type, target, weekly hours, students and TAL as set the last time each course ran. Nobody is allocated.">
+                        <i class="fa-solid fa-clock-rotate-left"></i> Copy all from last time
+                    </button>
+                    <?php endif; ?>
                 </div>
             </div>
 
@@ -299,6 +317,14 @@ $panel = fn(string ...$t) => in_array($tab, $t, true) ? '' : 'hidden';
                         <button type="button" class="side-drawer-close" id="wmHoursClose" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
                     </div>
                     <form class="side-drawer-body" id="wmHoursForm" novalidate>
+                        <!-- Phase 8: this course's settings from the last time it
+                             ran; workload_matrix.js shows it when there are any. -->
+                        <div class="wm-copy-row" id="wmHoursCopyRow" hidden>
+                            <button type="button" class="btn-ghost" id="wmHoursCopy">
+                                <i class="fa-solid fa-clock-rotate-left"></i> Copy from <span id="wmHoursCopyFrom"></span>
+                            </button>
+                            <p class="wm-hours-hint">Brings back the type, target, hours, students and TAL set for this course then. Nobody is allocated.</p>
+                        </div>
                         <div class="form-row">
                             <label for="wmHoursLecture">Lecture hours a week</label>
                             <input type="number" id="wmHoursLecture" min="0" max="40" step="0.5">
@@ -689,3 +715,4 @@ $panel = fn(string ...$t) => in_array($tab, $t, true) ? '' : 'hidden';
 <?php endif; ?>
 <!-- Last: its first show() fires hub:tab, which scheduler.js must already hear. -->
 <script src="/js/workload_hub.js"></script>
+<script src="/js/term_picker.js"></script>

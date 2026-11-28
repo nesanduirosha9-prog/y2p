@@ -25,6 +25,15 @@ use PDO;
 // A request is never deleted: its status changes (pending → approved /
 // rejected / cancelled), with who decided, when, and why. The duties an
 // approval creates point back to it through duties.request_id.
+//
+// PER TERM (Phase 8, 2026-11-28): every request belongs to the semester term
+// it was sent in (duty_requests.term_id, terms 030). create() needs a
+// published term and uses it; everything else (the Coordinator's list, the
+// panel's "your requests", approve, reject, withdraw) only sees the CURRENT
+// term's requests, so an old term's request can never be decided. Publishing
+// a new term cancels the old term's pending ones
+// (CourseWorkloadModel::onTermPublished()). With no published term every
+// list is empty and nothing can be decided.
 class DutyRequestModel
 {
     /** The request categories (044) => what the page shows. */
@@ -54,18 +63,24 @@ class DutyRequestModel
      *   ['requester' => 'PRM', 'sent_by' => 'MAB', 'course' => 'CS2201',
      *    'category' => 'practical', 'title' => '…', 'room' => 'LAB-B' or '',
      *    'start_hour' => 8, 'duration_hours' => 2, 'headcount' => 3, 'note' => '']
-     * The controller has checked every value first.
+     * The controller has checked every value first. The request goes into
+     * the CURRENT term.
+     * @throws \DomainException no published term
      */
     public function create(PDO $pdo, array $r, array $dates, array $named): string
     {
+        $term = TermModel::current();
+        TermModel::assertWritable($term);
+
         $id = Uuid::v4();
         $pdo->prepare(
-            "INSERT INTO duty_requests (id, requester_code, sent_by_code, course_code, category, title, room_code,
+            "INSERT INTO duty_requests (id, term_id, requester_code, sent_by_code, course_code, category, title, room_code,
                                         start_hour, duration_hours, headcount, note)
-             VALUES (:id, :requester, :sent_by, :course, :category, :title, :room,
+             VALUES (:id, :term, :requester, :sent_by, :course, :category, :title, :room,
                      :start, :duration, :headcount, :note)"
         )->execute([
             'id'        => $id,
+            'term'      => $term['id'],
             'requester' => $r['requester'],
             'sent_by'   => $r['sent_by'],
             'course'    => $r['course'],
@@ -90,7 +105,7 @@ class DutyRequestModel
     }
 
     /**
-     * Every pending request, earliest first:
+     * Every pending request of the current term, earliest first:
      *   ['id' => '…', 'requester' => 'PRM', 'requester_name' => 'Prof. R. Munasinghe',
      *    'sent_by' => 'MAD', 'sent_by_name' => 'Mr. A. Dias',     (who sent it; = requester if the lecturer did)
      *    'course' => 'CS2201', 'course_name' => '…', 'category' => 'practical',
@@ -100,35 +115,46 @@ class DutyRequestModel
      *    'slots' => ['8-9', '9-10'], 'start_hour' => 8, 'duration_hours' => 2,
      *    'requested_staff' => ['MAB', 'TSS'], 'headcount' => 3, 'note' => '',
      *    'on_course' => 4,                                       (instructors the Coordinator put on the course)
-     *    'status' => 'pending', 'decision_note' => '', 'allocated' => []]
+     *    'status' => 'pending', 'decision_note' => '', 'allocated' => [],
+     *    'term_id' => '…202611', 'term_label' => 'Semester 1 2026/27']
      */
     public function pending(): array
     {
-        return $this->fetch("q.status = 'pending'", []);
+        $term = self::termId();
+        return $term === null ? [] : $this->fetch("q.status = 'pending' AND q.term_id = :term", ['term' => $term]);
     }
 
     /**
-     * $course's requests that $staff sent or that were sent in their name,
-     * newest first, any status. For an approved one, 'allocated' lists who
-     * is on its duties now.
+     * $course's requests in the current term that $staff sent or that were
+     * sent in their name, newest first, any status. For an approved one,
+     * 'allocated' lists who is on its duties now.
      */
     public function forCourse(string $course, string $staff): array
     {
+        $term = self::termId();
+        if ($term === null) {
+            return [];
+        }
         $rows = $this->fetch(
-            "q.course_code = :course AND (q.requester_code = :me OR q.sent_by_code = :me2)",
-            ['course' => $course, 'me' => $staff, 'me2' => $staff]
+            "q.term_id = :term AND q.course_code = :course AND (q.requester_code = :me OR q.sent_by_code = :me2)",
+            ['term' => $term, 'course' => $course, 'me' => $staff, 'me2' => $staff]
         );
         return array_reverse($rows);   // fetch() is oldest first
     }
 
     /**
-     * One pending request, LOCKED (SELECT … FOR UPDATE) until the caller's
-     * transaction ends, or null if it is not pending any more.
+     * One pending request of the current term, LOCKED (SELECT … FOR UPDATE)
+     * until the caller's transaction ends, or null if it is not pending any
+     * more (or belongs to another term: the approver then skips it).
      * Call it inside a transaction.
      */
     public function lockPending(string $id): ?array
     {
-        $rows = $this->fetch("q.id = :id AND q.status = 'pending'", ['id' => $id], true);
+        $term = self::termId();
+        if ($term === null) {
+            return null;
+        }
+        $rows = $this->fetch("q.id = :id AND q.status = 'pending' AND q.term_id = :term", ['id' => $id, 'term' => $term], true);
         return $rows[0] ?? null;
     }
 
@@ -150,33 +176,49 @@ class DutyRequestModel
     }
 
     /**
-     * Rejects a pending request, with an optional reason the sender and the
-     * lecturer are told. Returns false (and changes nothing) if it was not pending.
+     * Rejects a pending request of the current term, with an optional reason
+     * the sender and the lecturer are told. Returns false (and changes
+     * nothing) if it was not pending, or is not the current term's.
      */
     public function reject(string $id, string $by, ?string $note): bool
     {
+        $term = self::termId();
+        if ($term === null) {
+            return false;
+        }
         $stmt = Database::getConnection()->prepare(
             "UPDATE duty_requests
              SET status = 'rejected', decided_by = :by, decided_at = NOW(), decision_note = :note
-             WHERE id = :id AND status = 'pending'"
+             WHERE id = :id AND status = 'pending' AND term_id = :term"
         );
-        $stmt->execute(['id' => $id, 'by' => $by, 'note' => $note]);
+        $stmt->execute(['id' => $id, 'by' => $by, 'note' => $note, 'term' => $term]);
         return $stmt->rowCount() === 1;
     }
 
     /**
-     * Withdraws a pending request. Only its sender or the lecturer it is for
-     * may: false (nothing changed) for anyone else, or if it was not pending.
+     * Withdraws a pending request of the current term. Only its sender or the
+     * lecturer it is for may: false (nothing changed) for anyone else, or if
+     * it was not pending, or is not the current term's.
      */
     public function cancelOwn(string $id, string $staff): bool
     {
+        $term = self::termId();
+        if ($term === null) {
+            return false;
+        }
         $stmt = Database::getConnection()->prepare(
             "UPDATE duty_requests
              SET status = 'cancelled', decided_at = NOW()
-             WHERE id = :id AND status = 'pending' AND (requester_code = :me OR sent_by_code = :me2)"
+             WHERE id = :id AND status = 'pending' AND term_id = :term AND (requester_code = :me OR sent_by_code = :me2)"
         );
-        $stmt->execute(['id' => $id, 'me' => $staff, 'me2' => $staff]);
+        $stmt->execute(['id' => $id, 'term' => $term, 'me' => $staff, 'me2' => $staff]);
         return $stmt->rowCount() === 1;
+    }
+
+    /** The current term's id, or null if no term is published. */
+    private static function termId(): ?string
+    {
+        return TermModel::current()['id'] ?? null;
     }
 
     /**
@@ -187,18 +229,22 @@ class DutyRequestModel
     {
         $pdo = Database::getConnection();
 
-        // 1. The requests, with names, the course title, and how many
-        //    instructors the Coordinator has put on the course.
+        // 1. The requests, with names, the course title, their term, and how
+        //    many instructors the Coordinator has put on the course IN THAT
+        //    TERM (allocations are per term).
         $stmt = $pdo->prepare(
             "SELECT q.id, q.requester_code, r.name AS requester_name, q.sent_by_code, sb.name AS sent_by_name,
                     q.course_code, c.title AS course_name, q.category, q.title, q.room_code,
                     q.start_hour, q.duration_hours, q.headcount, q.note, q.status, q.decision_note,
+                    q.term_id, t.academic_year, t.semester,
                     (SELECT MIN(d.duty_date) FROM duty_request_dates d WHERE d.request_id = q.id) AS first_date,
-                    (SELECT COUNT(*) FROM course_support_staff ss WHERE ss.course_code = q.course_code) AS on_course
+                    (SELECT COUNT(*) FROM course_support_staff ss
+                     WHERE ss.term_id = q.term_id AND ss.course_code = q.course_code) AS on_course
              FROM duty_requests q
              JOIN staff r    ON r.code = q.requester_code
              LEFT JOIN staff sb ON sb.code = q.sent_by_code
              JOIN courses c  ON c.code = q.course_code
+             JOIN terms t    ON t.id = q.term_id
              WHERE $where
              ORDER BY first_date, q.start_hour, q.created_at, q.id" . ($forUpdate ? ' FOR UPDATE' : '')
         );
@@ -270,6 +316,8 @@ class DutyRequestModel
                 'status'          => $r['status'],
                 'decision_note'   => $r['decision_note'] ?? '',
                 'allocated'       => $allocated[$r['id']] ?? [],
+                'term_id'         => $r['term_id'],
+                'term_label'      => TermModel::label($r),
             ];
         }
         return $out;

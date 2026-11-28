@@ -1,0 +1,42 @@
+/* The semester picker and its banner (views/components/term_picker.php),
+   on the Workload page and My Workload. */
+.term-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 16px;
+    margin-bottom: 14px;
+}
+.term-picker {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.term-picker label {
+    font-size: 13px;
+    font-weight: 600;
+    color: #475569;
+    white-space: nowrap;
+}
+.term-select { min-width: 240px; }
+.term-banner {
+    flex: 1 1 320px;
+    margin: 0;
+    padding: 8px 12px;
+    border-radius: 8px;
+    font-size: 13px;
+    line-height: 1.45;
+    background: #f1f5f9;
+    color: #334155;
+    border: 1px solid #e2e8f0;
+}
+.term-banner i { margin-right: 6px; }
+.term-banner a { margin-left: 6px; font-weight: 600; white-space: nowrap; }
+.term-banner.is-archived { background: #fff7ed; border-color: #fed7aa; color: #7c2d12; }
+.term-banner.is-draft,
+.term-banner.is-pending_approval { background: #eff6ff; border-color: #bfdbfe; color: #1e3a8a; }
+.wm-copy-row {
+    margin-bottom: 14px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid #e2e8f0;
+}

@@ -39,8 +39,12 @@
 -- row first.
 DELETE FROM course_support_staff;
 
-INSERT INTO course_support_staff (course_code, staff_code, note, assigned_by)
-SELECT v.course, v.staff, v.note, 'MKA'
+-- Every row belongs to the CURRENT term, Semester 1 2026/27 (seed 030); the
+-- archived 2025/26 term's rows are in seed 046.
+SET @term = (SELECT id FROM terms WHERE academic_year = '2026/27' AND semester = 1);
+
+INSERT INTO course_support_staff (term_id, course_code, staff_code, note, assigned_by)
+SELECT @term, v.course, v.staff, v.note, 'MKA'
 FROM (
               SELECT 'CS1101' AS course, 'MKA' AS staff, 'Lab Lead' AS note
     UNION ALL SELECT 'CS1101', 'TMF', NULL
@@ -66,9 +70,12 @@ FROM (
 ) AS v
 JOIN staff s ON s.code = v.staff;
 
--- Instructor rows are set from the matrix (D2): clear them, then rebuild.
+-- Instructor rows are set from the matrix (D2): clear them, then rebuild from
+-- the CURRENT term only. course_staff has no term, so it mirrors the current
+-- term's allocations, never a past term's.
 DELETE FROM course_staff WHERE assignment_role = 'instructor';
 
 INSERT IGNORE INTO course_staff (course_code, staff_code, assignment_role)
 SELECT course_code, staff_code, 'instructor'
-FROM course_support_staff;
+FROM course_support_staff
+WHERE term_id = @term;

@@ -6,6 +6,7 @@ use app\core\Controller;
 use app\core\Request;
 use app\core\Response;
 use app\models\CourseWorkloadModel;
+use app\models\TermModel;
 
 // AllocationsController (Coordinator only): the JSON writes behind the
 // Workload → Courses matrix. js/workload_matrix.js calls these with fetch().
@@ -20,6 +21,15 @@ use app\models\CourseWorkloadModel;
 //                                                              students, tal_code, tal_share}
 //   POST   /workload/staff/{code}/pause          pause()      {reason?}
 //   DELETE /workload/staff/{code}/pause          unpause()
+//   POST   /workload/courses/{code}/copy-settings copyOne()   (Phase 8)
+//   POST   /workload/courses/copy-settings       copyAll()    (Phase 8)
+//
+// SEMESTER TERMS (Phase 8): every matrix write acts on the CURRENT term
+// (currentTerm()), which is also the only term whose rows the checks below
+// read. No endpoint takes a term from the request, so a past term cannot be
+// written. With no published term every one of them answers 409 "No semester
+// is published" before reading anything. Pausing is about a person, not a
+// term, so pause() / unpause() work regardless.
 //
 // There is no "add row" or "delete row": every course of the semester is a
 // row (see CourseWorkloadModel). What the Coordinator sets about a row are
@@ -41,7 +51,7 @@ use app\models\CourseWorkloadModel;
 //   400 the request itself is wrong (bad value, not a junior staff member)
 //   404 the course is not a matrix row, or the person is not on it
 //   409 allowed in principle, but not now (already on it, overloaded, paused,
-//       the course has no type yet)
+//       the course has no type yet, no semester is published, nothing to copy)
 //   500 the database refused the save
 // Response::json() exits, so nothing after a json() call runs; the `return`
 // after each one is only there to make that visible.
@@ -54,12 +64,17 @@ class AllocationsController extends Controller
             return;
         }
 
+        $term = $this->currentTerm($response);
+        if ($term === null) {
+            return;
+        }
+
         $body   = $request->getBody();
         $course = strtoupper($this->text($body, 'course_code'));
         $code   = strtoupper($this->text($body, 'staff_code'));
 
         $model   = new CourseWorkloadModel();
-        $courses = $model->courses(CourseWorkloadModel::semesterNumber());
+        $courses = $model->courses($term);
         $load    = CourseWorkloadModel::staffLoad($model->roster(), $courses, []);
 
         $row = $this->findRow($courses, $course);
@@ -92,11 +107,16 @@ class AllocationsController extends Controller
             return;
         }
 
+        $term = $this->currentTerm($response);
+        if ($term === null) {
+            return;
+        }
+
         $course = strtoupper($params['course'] ?? '');
         $code   = strtoupper($params['staff'] ?? '');
 
         $model = new CourseWorkloadModel();
-        $row   = $this->findRow($model->courses(CourseWorkloadModel::semesterNumber()), $course);
+        $row   = $this->findRow($model->courses($term), $course);
         if ($row === null) {
             $response->json(['success' => false, 'message' => 'Course not found in the matrix.'], 404);
             return;
@@ -126,13 +146,18 @@ class AllocationsController extends Controller
             return;
         }
 
+        $term = $this->currentTerm($response);
+        if ($term === null) {
+            return;
+        }
+
         $body   = $request->getBody();
         $course = strtoupper($this->text($body, 'course_code'));
         $from   = strtoupper($this->text($body, 'from'));
         $to     = strtoupper($this->text($body, 'to'));
 
         $model   = new CourseWorkloadModel();
-        $courses = $model->courses(CourseWorkloadModel::semesterNumber());
+        $courses = $model->courses($term);
         $load    = CourseWorkloadModel::staffLoad($model->roster(), $courses, []);
 
         $row = $this->findRow($courses, $course);
@@ -178,6 +203,11 @@ class AllocationsController extends Controller
             return;
         }
 
+        $term = $this->currentTerm($response);
+        if ($term === null) {
+            return;
+        }
+
         $course = strtoupper($params['code'] ?? '');
         $body   = $request->getBody();
 
@@ -193,14 +223,13 @@ class AllocationsController extends Controller
         }
 
         $model = new CourseWorkloadModel();
-        $sem   = CourseWorkloadModel::semesterNumber();
-        if ($model->course($sem, $course) === null) {
+        if ($model->course($term, $course) === null) {
             $response->json(['success' => false, 'message' => 'Course not found in the matrix.'], 404);
             return;
         }
 
         $model->setType($course, $type, $_SESSION['staff_code']);
-        $response->json(['success' => true, 'course' => $model->course($sem, $course)]);
+        $response->json(['success' => true, 'course' => $model->course($term, $course)]);
     }
 
     /**
@@ -216,6 +245,11 @@ class AllocationsController extends Controller
     public function setHours(Request $request, Response $response, array $params = [])
     {
         if (!$this->guardJson($response, 'position', 'coordinator')) {
+            return;
+        }
+
+        $term = $this->currentTerm($response);
+        if ($term === null) {
             return;
         }
 
@@ -248,8 +282,7 @@ class AllocationsController extends Controller
         }
 
         $model = new CourseWorkloadModel();
-        $sem   = CourseWorkloadModel::semesterNumber();
-        $row   = $model->course($sem, $course);
+        $row   = $model->course($term, $course);
         if ($row === null) {
             $response->json(['success' => false, 'message' => 'Course not found in the matrix.'], 404);
             return;
@@ -291,7 +324,7 @@ class AllocationsController extends Controller
             'tal_share'        => $tal === '' ? null : (float) $share,
         ], $_SESSION['staff_code']);
 
-        $response->json(['success' => true, 'course' => $model->course($sem, $course)]);
+        $response->json(['success' => true, 'course' => $model->course($term, $course)]);
     }
 
     /**
@@ -302,6 +335,11 @@ class AllocationsController extends Controller
     public function setTarget(Request $request, Response $response, array $params = [])
     {
         if (!$this->guardJson($response, 'position', 'coordinator')) {
+            return;
+        }
+
+        $term = $this->currentTerm($response);
+        if ($term === null) {
             return;
         }
 
@@ -324,7 +362,7 @@ class AllocationsController extends Controller
         }
 
         $model = new CourseWorkloadModel();
-        if ($this->findRow($model->courses(CourseWorkloadModel::semesterNumber()), $course) === null) {
+        if ($this->findRow($model->courses($term), $course) === null) {
             $response->json(['success' => false, 'message' => 'Course not found in the matrix.'], 404);
             return;
         }
@@ -334,6 +372,79 @@ class AllocationsController extends Controller
             'success'           => true,
             'target'            => $target ?? CourseWorkloadModel::DEFAULT_TARGET,
             'target_is_default' => $target === null,
+        ]);
+    }
+
+    /**
+     * POST /workload/courses/{code}/copy-settings: "Copy settings from last
+     * time" for one course (CourseWorkloadModel::copySettings()). What the
+     * Coordinator set the last time it ran is copied; nobody is allocated.
+     * Answers with the row after the copy, the term it came from, and any
+     * notes (a TAL left out).
+     */
+    public function copyOne(Request $request, Response $response, array $params = [])
+    {
+        if (!$this->guardJson($response, 'position', 'coordinator')) {
+            return;
+        }
+
+        $term = $this->currentTerm($response);
+        if ($term === null) {
+            return;
+        }
+
+        $course = strtoupper($params['code'] ?? '');
+        $model  = new CourseWorkloadModel();
+        $row    = $model->course($term, $course);
+        if ($row === null) {
+            $response->json(['success' => false, 'message' => 'Course not found in the matrix.'], 404);
+            return;
+        }
+        // copy_from is null when no earlier term set anything for it.
+        if ($row['copy_from'] === null) {
+            $response->json(['success' => false, 'message' => 'Nothing was set for ' . $course . ' in an earlier semester, so there is nothing to copy.'], 409);
+            return;
+        }
+
+        $result = $model->copySettings($course, $_SESSION['staff_code']);
+        $response->json([
+            'success' => true,
+            'course'  => $model->course($term, $course),
+            'from'    => $result['copied'][$course],
+            'notes'   => $result['notes'],
+        ]);
+    }
+
+    /**
+     * POST /workload/courses/copy-settings: the same for every course of the
+     * current term, in one transaction. Answers with every row after the
+     * copy, which courses were copied (and from which term), which had
+     * nothing to copy, and any notes.
+     */
+    public function copyAll(Request $request, Response $response)
+    {
+        if (!$this->guardJson($response, 'position', 'coordinator')) {
+            return;
+        }
+
+        $term = $this->currentTerm($response);
+        if ($term === null) {
+            return;
+        }
+
+        $model = new CourseWorkloadModel();
+        if (array_filter(array_column($model->courses($term), 'copy_from')) === []) {
+            $response->json(['success' => false, 'message' => 'No earlier semester has settings to copy.'], 409);
+            return;
+        }
+
+        $result = $model->copySettings(null, $_SESSION['staff_code']);
+        $response->json([
+            'success' => true,
+            'courses' => $model->courses($term),
+            'copied'  => $result['copied'],
+            'nothing' => $result['nothing'],
+            'notes'   => $result['notes'],
         ]);
     }
 
@@ -388,6 +499,23 @@ class AllocationsController extends Controller
     // ------------------------------------------------------------------
     // Helpers
     // ------------------------------------------------------------------
+
+    /**
+     * The term every write here acts on: the current one. With no published
+     * term this answers 409 (TermModel::assertWritable()'s message) and
+     * returns null, and the endpoint stops.
+     */
+    private function currentTerm(Response $response): ?array
+    {
+        $term = TermModel::current();
+        try {
+            TermModel::assertWritable($term);
+        } catch (\DomainException $e) {
+            $response->json(['success' => false, 'message' => $e->getMessage()], 409);
+            return null;
+        }
+        return $term;
+    }
 
     /**
      * A body value as a trimmed string, or '' when it is missing or not a

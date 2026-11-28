@@ -22,12 +22,19 @@ use PDO;
 // Writers: CourseWorkloadModel (matrix changes, kind = 'course') and
 // DutyModel (duty changes, kind = 'duty').
 // Reader: history(), the History tab's records (Phase 5).
+//
+// PER TERM (Phase 8, 2026-11-28): every row belongs to a semester term
+// (term_id, terms 030) and keeps a copy of its name (term_label, "Semester 1
+// 2026/27"), like the other snapshots. The writer passes them: the course's
+// current term, or the duty's own term. history() reads ONE term by its id,
+// so an archived term's History is still there, unchanged, after the next
+// term is published.
 class AllocationLogModel
 {
     /**
-     * Writes one event. $r needs kind, event_date, staff_code, how,
-     * course_code, course_name and title; every other column is optional and
-     * stored as NULL when left out. The id is generated here.
+     * Writes one event. $r needs term_id, term_label, kind, event_date,
+     * staff_code, how, course_code, course_name and title; every other column
+     * is optional and stored as NULL when left out. The id is generated here.
      */
     public function record(array $r): void
     {
@@ -46,10 +53,10 @@ class AllocationLogModel
         $params = ['id' => Uuid::v4()] + $r + $optional;
 
         Database::getConnection()->prepare(
-            "INSERT INTO allocation_log (id, kind, event_date, staff_code, how, note,
+            "INSERT INTO allocation_log (id, term_id, term_label, kind, event_date, staff_code, how, note,
                     course_code, course_name, lecturer_code, lecturer_name, title,
                     start_hour, duration_hours, duty_id, actor_code)
-             VALUES (:id, :kind, :event_date, :staff_code, :how, :note,
+             VALUES (:id, :term_id, :term_label, :kind, :event_date, :staff_code, :how, :note,
                     :course_code, :course_name, :lecturer_code, :lecturer_name, :title,
                     :start_hour, :duration_hours, :duty_id, :actor_code)"
         )->execute($params);
@@ -59,7 +66,8 @@ class AllocationLogModel
     private const CHANGES = ['removed', 'cancelled'];
 
     /**
-     * The History tab's records for this semester, one per log row:
+     * The History tab's records for term $term (a TermModel term), one per
+     * log row:
      *   ['kind' => 'duty', 'date' => '2026-11-24', 'week' => '2026-11-23',
      *    'staff' => 'MKO', 'course' => 'CS2203', 'course_name' => 'Operating Systems',
      *    'lecturer' => 'DEP', 'lecturer_name' => '…', 'title' => 'OS Practical Supervision',
@@ -80,19 +88,21 @@ class AllocationLogModel
      * future. Its `date` still says the duty's own date.
      *
      * `at` (occurred_at, to the microsecond) orders events of the same day.
-     * Only rows of this semester (from $semesterStart), by date or by when
-     * they happened. Read only: nothing here changes the log.
+     * Only rows of $term, by its id (until Phase 8: every row dated from the
+     * semester start). $today is the REAL today, also for a past term, so
+     * the rules above still say what had happened by now. Read only: nothing
+     * here changes the log.
      */
-    public function history(string $semesterStart, string $today): array
+    public function history(array $term, string $today): array
     {
         $stmt = Database::getConnection()->prepare(
             "SELECT kind, event_date, staff_code, how, note, course_code, course_name,
                     lecturer_code, lecturer_name, title, start_hour, duration_hours, occurred_at
              FROM allocation_log
-             WHERE event_date >= :from OR occurred_at >= :from2
+             WHERE term_id = :term
              ORDER BY event_date, occurred_at"
         );
-        $stmt->execute(['from' => $semesterStart, 'from2' => $semesterStart]);
+        $stmt->execute(['term' => $term['id']]);
 
         $out = [];
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {

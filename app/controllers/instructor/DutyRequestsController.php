@@ -10,6 +10,7 @@ use app\models\AvailabilityModel;
 use app\models\CourseWorkloadModel;
 use app\models\DutyModel;
 use app\models\DutyRequestModel;
+use app\models\TermModel;
 use app\services\DutyAllocator;
 use app\services\WorkloadNotifier;
 use PDO;
@@ -36,6 +37,11 @@ use PDO;
 // and room come from the session, and the sender ticks which of its dates.
 // Every check runs before anything is saved; the Coordinators (and the
 // lecturer, for a request sent in their name) are told after the commit.
+//
+// SEMESTER TERMS (Phase 8): all three endpoints work in the CURRENT term
+// (currentTerm(): 409 "No semester is published" when there is none). A
+// request's dates must fall from today to the term's end, it is saved in the
+// term (DutyRequestModel::create()), and "your requests" lists this term's.
 class DutyRequestsController extends Controller
 {
     /**
@@ -52,6 +58,10 @@ class DutyRequestsController extends Controller
         if (!$this->guardJson($response, 'role', 'academic_staff')) {
             return;
         }
+        $term = $this->currentTerm($response);
+        if ($term === null) {
+            return;
+        }
         $q = $request->getQueryParams();
         $s = $this->findSession($response, strtoupper((string) ($q['course'] ?? '')), (string) ($q['day'] ?? ''), (string) ($q['start'] ?? ''));
         $lecturer = $this->requesterFor($response, $s['course']);
@@ -59,7 +69,7 @@ class DutyRequestsController extends Controller
         // The session's dates: every such weekday from today to the semester end.
         $dates = [];
         $day = new \DateTimeImmutable('today');
-        $end = CourseWorkloadModel::semesterEnd();
+        $end = $term['end'];
         while ($day->format('Y-m-d') <= $end) {
             if (strtolower($day->format('D')) === $s['day']) {
                 $dates[] = $day->format('Y-m-d');
@@ -72,9 +82,8 @@ class DutyRequestsController extends Controller
         // their type attends). Leave and duties depend on the date, so the
         // Coordinator's preview checks those per date.
         $model  = new CourseWorkloadModel();
-        $sem    = CourseWorkloadModel::semesterNumber();
         $roster = array_values(array_filter($model->roster(), fn($p) => $p['active']));
-        $grid   = (new AvailabilityModel())->grid($roster, $model->courses($sem), $sem);
+        $grid   = (new AvailabilityModel())->grid($roster, $model->courses($term), $term);
         $slots  = DutyModel::slotsFor($s['start_hour'], $s['duration_hours']);
         $staff  = [];
         foreach ($roster as $p) {
@@ -107,6 +116,10 @@ class DutyRequestsController extends Controller
         if (!$this->guardJson($response, 'role', 'academic_staff')) {
             return;
         }
+        $term = $this->currentTerm($response);
+        if ($term === null) {
+            return;
+        }
         $body = $request->getBody();
         $s = $this->findSession($response, strtoupper($this->text($body, 'course_code')), $this->text($body, 'day_of_week'), (string) ($body['start_hour'] ?? ''));
         $lecturer = $this->requesterFor($response, $s['course']);
@@ -127,7 +140,7 @@ class DutyRequestsController extends Controller
         if (!is_array($dates) || $dates === []) {
             $this->bad($response, 'Tick at least one date.');
         }
-        $end = CourseWorkloadModel::semesterEnd();
+        $end = $term['end'];
         foreach ($dates as $date) {
             $d = is_string($date) ? \DateTimeImmutable::createFromFormat('!Y-m-d', $date) : false;
             if ($d === false || $d->format('Y-m-d') !== $date || strtolower($d->format('D')) !== $s['day']
@@ -219,6 +232,10 @@ class DutyRequestsController extends Controller
         if (!$this->guardJson($response, 'role', 'academic_staff')) {
             return;
         }
+        $term = $this->currentTerm($response);
+        if ($term === null) {
+            return;
+        }
         $model = new DutyRequestModel();
         $id    = $params['id'] ?? '';
         $req   = $model->find($id);
@@ -237,6 +254,23 @@ class DutyRequestsController extends Controller
     // ------------------------------------------------------------------
     // Helpers. Each answers the error itself (json() ends the request).
     // ------------------------------------------------------------------
+
+    /**
+     * The current term: requests are only sent, listed and withdrawn there.
+     * With no published term this answers 409 (TermModel::assertWritable()'s
+     * message) and returns null.
+     */
+    private function currentTerm(Response $response): ?array
+    {
+        $term = TermModel::current();
+        try {
+            TermModel::assertWritable($term);
+        } catch (\DomainException $e) {
+            $response->json(['success' => false, 'message' => $e->getMessage()], 409);
+            return null;
+        }
+        return $term;
+    }
 
     /**
      * The timetable session of $course on $day at $start this semester:

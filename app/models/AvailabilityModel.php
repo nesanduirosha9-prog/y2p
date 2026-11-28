@@ -42,12 +42,15 @@ class AvailabilityModel
      * Free slot labels per person per weekday:
      *   ['MAB' => ['mon' => ['8-9', '9-10', '1-2', …], 'tue' => [...], …], …]
      *
-     * @param array $roster   CourseWorkloadModel::roster() (each has 'code')
-     * @param array $courses  CourseWorkloadModel::courses() for $semester
-     *                        (each has 'code', 'type', 'instructors')
-     * @param int   $semester 1 or 2: only this semester's sessions count
+     * @param array      $roster  CourseWorkloadModel::roster() (each has 'code')
+     * @param array      $courses CourseWorkloadModel::courses() for $term
+     *                            (each has 'code', 'type', 'instructors')
+     * @param array|null $term    the term (TermModel): only its semester's
+     *                            sessions count. An archived term, or none
+     *                            (no published term), has no sessions, so
+     *                            everyone is free in the timetable's terms.
      */
-    public function grid(array $roster, array $courses, int $semester): array
+    public function grid(array $roster, array $courses, ?array $term): array
     {
         $pdo = Database::getConnection();
 
@@ -67,17 +70,23 @@ class AvailabilityModel
             }
         }
 
-        // Then every session this semester. One row = one session, which can
-        // last several hours. A session makes the course's instructors busy
-        // only if its session type is one the course's type attends.
-        $stmt = $pdo->prepare(
-            "SELECT course_code, session_type, day_of_week, start_hour, duration_hours
-             FROM timetable_sessions
-             WHERE semester = :sem"
-        );
-        $stmt->execute([':sem' => $semester]);
+        // Then every session of the term's semester (read by semester number
+        // until Part 2 gives sessions a term_id; an archived term keeps no
+        // sessions). One row = one session, which can last several hours. A
+        // session makes the course's instructors busy only if its session
+        // type is one the course's type attends.
+        $sessions = [];
+        if ($term !== null && $term['status'] !== 'archived') {
+            $stmt = $pdo->prepare(
+                "SELECT course_code, session_type, day_of_week, start_hour, duration_hours
+                 FROM timetable_sessions
+                 WHERE semester = :sem"
+            );
+            $stmt->execute([':sem' => $term['semester']]);
+            $sessions = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        }
 
-        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+        foreach ($sessions as $r) {
             $course = $attending[$r['course_code']] ?? null;
             if ($course === null || !in_array($r['session_type'], $course['types'], true)) {
                 continue;

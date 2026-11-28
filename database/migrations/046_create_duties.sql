@@ -22,9 +22,16 @@
 -- (chk_duty_hours). "No weekends" is checked in PHP: on MariaDB 10.4 the
 -- CHECKs here are kept to plain column comparisons.
 -- chk_duty_week keeps week_no inside 1..weeks.
--- idx_duties_date serves the board, which always reads one week of dates.
+--
+-- PER TERM (Phase 8, 2026-11-28): term_id is the semester the duty belongs
+-- to (terms, 030): the term its request was sent in, or the current term for
+-- one added by hand. Only the current term's duties are written; an archived
+-- term's duties stay, and show in that term's History.
+-- idx_duties_date serves the board, which always reads one week of dates;
+-- idx_duties_term (term_id, duty_date) serves "this term's duties".
 --
 -- On delete:
+--   term                     -> refused (RESTRICT): terms are never deleted
 --   request gone             -> keep the duty, unlink it (SET NULL)
 --   requester / course gone  -> the duty goes too (CASCADE)
 --   room / creator gone      -> keep the duty, forget them (SET NULL)
@@ -32,6 +39,7 @@
 -- own copy of the course, title and time.
 CREATE TABLE duties (
     id             CHAR(36)         NOT NULL PRIMARY KEY,
+    term_id        CHAR(36)         NOT NULL,
     request_id     CHAR(36)         NULL,
     requester_code VARCHAR(12)      NOT NULL,
     course_code    VARCHAR(20)      NOT NULL,
@@ -46,6 +54,8 @@ CREATE TABLE duties (
     created_by     VARCHAR(12)      NULL,
     created_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     INDEX idx_duties_date (duty_date),
+    INDEX idx_duties_term (term_id, duty_date),
+    CONSTRAINT fk_duty_term      FOREIGN KEY (term_id)        REFERENCES terms(id)         ON DELETE RESTRICT,
     CONSTRAINT fk_duty_request   FOREIGN KEY (request_id)     REFERENCES duty_requests(id) ON DELETE SET NULL,
     CONSTRAINT fk_duty_requester FOREIGN KEY (requester_code) REFERENCES staff(code)       ON DELETE CASCADE,
     CONSTRAINT fk_duty_course    FOREIGN KEY (course_code)    REFERENCES courses(code)     ON DELETE CASCADE,

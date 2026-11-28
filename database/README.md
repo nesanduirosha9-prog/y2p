@@ -90,6 +90,7 @@ header comment for the reasoning behind its specific key.
 | `messages` | `013_create_messages.sql` | PK is a UUID |
 | `reschedule_requests` | `014_create_reschedule_requests.sql` | PK is a UUID |
 | `support_requests` | `015_create_support_requests.sql` | PK is a UUID |
+| `terms` | `030_create_terms.sql` *(Phase 8)* | One row per semester = one timetable version: year, semester, start date, weeks, status `draft` → `pending_approval` → `published` → `archived`. Only one can be published (the current term). Created by Part 1 as a stand-in; Part 2 owns it. Seed `030_terms.sql` has fixed ids |
 | `course_support` | `040_create_course_support.sql` | Workload: one row per course the Coordinator has set up: type (practicals / tutorials / assignment marking / coordination), target headcount, weekly hours, students, TAL/TI lecturer and share. NULL = the default (the type follows the timetable). PK `course_code`. The matrix lists every course of the semester |
 | `course_support_staff` | `041_create_course_support_staff.sql` | Workload: who is allocated to each course; PK `(course_code, staff_code)` |
 | `allocation_pauses` | `042_create_allocation_pauses.sql` | A row = the member is temporarily paused from new allocations; PK `staff_code` |
@@ -97,6 +98,7 @@ header comment for the reasoning behind its specific key.
 | `duty_requests` | `044_create_duty_requests.sql` | A request for support staff on one timetable session, sent by its lecturer or by an instructor on the lecturer's behalf (`sent_by_code`); category, headcount, status (pending / approved / rejected / cancelled) and the decision; PK is a UUID |
 | `duty_request_staff` | `045_create_duty_request_staff.sql` | Instructors named on a duty request; PK `(request_id, staff_code)` |
 | `duties` | `046_create_duties.sql` | One dated duty on the board: one per date of an approved request, or added by the Coordinator (`request_id` NULL). A cancelled duty is deleted, and History keeps a 'cancelled' row; PK is a UUID |
+| *(Phase 8)* | 040, 041, 044, 046, 048 edited in place | Each gets `term_id` (FK `terms`, RESTRICT): Workload settings, allocations, requests, duties and History belong to one semester. `course_support` also gets `frozen_*` (a past term's type and hours, written when it's archived). Seed `046_past_term.sql` fills the archived 2025/26 term. Rebuild with `--fresh --seed` |
 | `duty_assignments` | `047_create_duty_assignments.sql` | Who is on each duty and how (auto / requested / manual / cover / replacement); PK `(duty_id, staff_code)` |
 | `allocation_log` | `048_create_allocation_log.sql` | Append-only Workload history with snapshot names (no FK to courses/duties); PK is a UUID |
 | `duty_request_dates` | `049_create_duty_request_dates.sql` | The dates ticked on a duty request (one row each); PK `(request_id, duty_date)` |

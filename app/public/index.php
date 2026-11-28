@@ -266,6 +266,8 @@ $router->get('/workload/scheduler', function (Request $request, Response $respon
 //   DELETE /workload/allocations/{course}/{staff} (4)
 //   PUT /workload/courses/{code}/type|target|hours (4, literal last segment)
 //   POST/DELETE /workload/staff/{code}/pause (4, literal "pause")
+//   POST /workload/courses/copy-settings (3) · /workload/courses/{code}/copy-settings
+//        (4, literal last segment): "Copy settings from last time" (Phase 8)
 $router->post('/workload/allocations', function (Request $request, Response $response) {
     return (new AllocationsController())->assign($request, $response);
 });
@@ -289,6 +291,12 @@ $router->post('/workload/staff/{code}/pause', function (Request $request, Respon
 });
 $router->delete('/workload/staff/{code}/pause', function (Request $request, Response $response, array $params) {
     return (new AllocationsController())->unpause($request, $response, $params);
+});
+$router->post('/workload/courses/copy-settings', function (Request $request, Response $response) {
+    return (new AllocationsController())->copyAll($request, $response);
+});
+$router->post('/workload/courses/{code}/copy-settings', function (Request $request, Response $response, array $params) {
+    return (new AllocationsController())->copyOne($request, $response, $params);
 });
 // Duty board and request writes (Coordinator only, JSON). Literal paths and
 // {id} paths differ in segment count or in a literal last segment, so none
