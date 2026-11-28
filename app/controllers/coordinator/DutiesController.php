@@ -553,13 +553,20 @@ class DutiesController extends Controller
                     $skipped[] = 'A request was already decided, so it was skipped.';
                     continue;
                 }
-                // Only the dates from today on, on a weekday (a date that has
-                // passed while the request waited is simply not booked).
+                // Only the dates from today to the end of the semester, on a
+                // weekday. A date that has passed while the request waited, or
+                // one after the semester (the panel refuses those; an old
+                // request may still have one), is simply not booked.
+                $semesterEnd = CourseWorkloadModel::semesterEnd();
                 $dates = array_values(array_filter($req['dates'],
-                    fn($d) => $d >= date('Y-m-d') && DutyAllocator::weekdayKey($d) !== null));
+                    fn($d) => $d >= date('Y-m-d') && $d <= $semesterEnd && DutyAllocator::weekdayKey($d) !== null));
                 if ($dates === []) {
-                    $skipped[] = $req['duty'] . ' has no date left from today on, so it was skipped.';
+                    $skipped[] = $req['duty'] . ' has no date left between today and the end of the semester, so it was skipped.';
                     continue;
+                }
+                if (count($dates) < count($req['dates'])) {
+                    $skipped[] = $req['duty'] . ': ' . (count($req['dates']) - count($dates)) . ' of its dates had passed or fall after the semester, so only '
+                        . count($dates) . ' ' . (count($dates) === 1 ? 'was' : 'were') . ' booked.';
                 }
 
                 foreach ($dates as $k => $date) {

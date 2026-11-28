@@ -1,16 +1,11 @@
-// Instructor Workload JS: Tab switching, Cover Requests acceptance dynamically adding to Assigned Courses table, and History filtering.
+// My Workload (instructor/workload.php): tab switching, the My Assigned Courses
+// filters, and the History filters (evaluation history: still a fixture,
+// Part 4 owns it).
 document.addEventListener('DOMContentLoaded', () => {
     // Helper: Escaping HTML
     function esc(s) {
         if (s == null) return '';
-        const d = document.createElement('div');
-        d.textContent = String(s);
-        return d.innerHTML;
-    }
-
-    // Helper: system toast (js/toast.js)
-    function notify(msg, isSuccess = true) {
-        isSuccess ? ttToast(msg) : ttToast.error(msg);
+        return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     }
 
     // 1. Tab Switching
@@ -37,32 +32,17 @@ document.addEventListener('DOMContentLoaded', () => {
     // Check hash on load (e.g. #assigned)
     if (window.location.hash) showTab(window.location.hash.replace('#', ''));
 
-    const assignedDot = document.getElementById('wkAssignedDot');
-    if (assignedDot) assignedDot.classList.add('show');
-
-    const pendingPill = document.getElementById('wkPendingPill');
-    function refreshPendingCount() {
-        const remaining = document.querySelectorAll('.wk-cover-item').length;
-        if (pendingPill) pendingPill.textContent = `${remaining} pending`;
-        if (assignedDot) assignedDot.classList.toggle('show', remaining > 0);
-        if (remaining === 0 && coverList && !document.getElementById('wkCoverEmptyMsg')) {
-            coverList.innerHTML = '<tr id="wkCoverEmptyMsg"><td colspan="8" class="dir-empty">No pending cover requests.</td></tr>';
-        }
-    }
-
-    // 2. Cover Staff Requests Accept / Reject
-    const coverList = document.getElementById('wkCoverList');
+    // 2. My Assigned Courses filters: search, program, year, type
     const assignedCoursesTbody = document.getElementById('assignedCoursesTbody');
-    const assignedCoursesCount = document.getElementById('wkAssignedCoursesCount');
     const courseSearch = document.getElementById('wkCourseSearch');
     const programFilter = document.getElementById('wkProgramFilter');
     const yearFilter = document.getElementById('wkYearFilter');
-    const sessionTypeFilter = document.getElementById('wkSessionTypeFilter');
+    const typeFilter = document.getElementById('wkSessionTypeFilter');
     const coursesEmptyMsg = document.getElementById('wkCoursesEmptyMsg');
 
     let currentProgram = '';
     let currentYear = '';
-    let currentSession = '';
+    let currentType = '';
 
     function applyAssignedCoursesFilters() {
         if (!assignedCoursesTbody) return;
@@ -71,27 +51,18 @@ document.addEventListener('DOMContentLoaded', () => {
         let visibleCount = 0;
 
         rows.forEach(function (row) {
-            const rowSearch = (row.dataset.search || '').toLowerCase();
-            const rowProgram = row.dataset.program || '';
-            const rowYear = row.dataset.year || '';
-            const rowSessions = (row.dataset.sessions || '').split(',');
-
-            const matchSearch = !query || rowSearch.includes(query);
-            const matchProgram = !currentProgram || rowProgram === currentProgram;
-            const matchYear = !currentYear || rowYear === currentYear;
-            const matchSession = !currentSession || rowSessions.includes(currentSession);
-
-            const show = matchSearch && matchProgram && matchYear && matchSession;
+            const show = (!query || (row.dataset.search || '').includes(query))
+                && (!currentProgram || row.dataset.program === currentProgram)
+                && (!currentYear || row.dataset.year === currentYear)
+                && (!currentType || row.dataset.sessions === currentType);   // data-sessions = the type label
             row.style.display = show ? '' : 'none';
             if (show) visibleCount++;
         });
 
-        if (coursesEmptyMsg) coursesEmptyMsg.style.display = (visibleCount === 0) ? 'block' : 'none';
+        if (coursesEmptyMsg && rows.length) coursesEmptyMsg.style.display = (visibleCount === 0) ? 'block' : 'none';
     }
 
-    if (courseSearch) {
-        courseSearch.addEventListener('input', applyAssignedCoursesFilters);
-    }
+    courseSearch?.addEventListener('input', applyAssignedCoursesFilters);
 
     function setupAssignedSegment(groupEl, callback) {
         if (!groupEl) return;
@@ -108,153 +79,9 @@ document.addEventListener('DOMContentLoaded', () => {
     setupAssignedSegment(programFilter, val => { currentProgram = val; });
     setupAssignedSegment(yearFilter, val => { currentYear = val; });
 
-    if (sessionTypeFilter) {
-        sessionTypeFilter.addEventListener('change', function () {
-            currentSession = sessionTypeFilter.value.trim();
-            applyAssignedCoursesFilters();
-        });
-    }
-
-    coverList?.addEventListener('click', (e) => {
-        const acceptBtn = e.target.closest('[data-accept]');
-        const rejectBtn = e.target.closest('[data-reject]');
-        if (!acceptBtn && !rejectBtn) return;
-
-        const item = e.target.closest('.wk-cover-item');
-        if (!item) return;
-
-        const isAccept = !!acceptBtn;
-        const code = item.dataset.code || '';
-        const title = item.dataset.name || '';
-        const lecturerName = item.dataset.lecturerName || 'Course Lecturer';
-        const lecturerCode = item.dataset.lecturerCode || 'LEC';
-        const colleague = item.dataset.colleague || '';
-        const schedule = item.dataset.schedule || '';
-        const credits = item.dataset.credits || '3';
-        const year = item.dataset.year || '1';
-        const program = item.dataset.program || 'CS';
-        const hours = item.dataset.hours || '2';
-        const sessions = (item.dataset.sessions || 'Lectures,Practicals,Lab Sessions').split(',');
-
-        // Animate and remove from the cover requests list
-        item.style.transition = 'all 0.25s ease';
-        item.style.opacity = '0';
-        setTimeout(() => {
-            item.remove();
-            refreshPendingCount();
-        }, 250);
-
-        if (isAccept) {
-            const searchStr = (code + ' ' + title + ' ' + lecturerCode + ' ' + lecturerName + ' ' + sessions.join(' ')).toLowerCase();
-
-            // 1. Add to My Assigned Courses table
-            if (assignedCoursesTbody) {
-                const newRow = document.createElement('tr');
-                newRow.className = 'assigned-course-row';
-                newRow.style.background = '#f0fdf4';
-                newRow.style.transition = 'background 1.5s ease';
-                newRow.dataset.code = code;
-                newRow.dataset.name = title;
-                newRow.dataset.year = year;
-                newRow.dataset.program = program;
-                newRow.dataset.sessions = sessions.join(',');
-                newRow.dataset.search = searchStr;
-
-                newRow.innerHTML = `
-                    <td>${codeBadge(code, 'course', { title: title })}</td>
-                    <td>
-                        <strong>${esc(title)}</strong>
-                        <div class="course-sessions-hint" style="font-size: 11.5px; color: #64748b; margin-top: 2px;">
-                            <i class="fa-regular fa-clock"></i> ${esc(schedule)} · <span class="pill pill-pending" style="font-size: 10px; padding: 1px 6px; background: #fef3c7; color: #92400e; font-weight: 600;"><i class="fa-regular fa-clock"></i> To be evaluated</span>
-                        </div>
-                    </td>
-                    <td>${esc(credits)}</td>
-                    <td><span class="pill pill-year-${esc(year)}">Year ${esc(year)}</span></td>
-                    <td><span class="pill pill-muted">${esc(program)}</span></td>
-                    <td>
-                        <div class="tag-row">
-                            <span class="code-badge code-badge--lecturer" title="${esc(lecturerName)}">${esc(lecturerCode)}</span>
-                        </div>
-                    </td>
-                    <td>
-                        <div class="tag-row">
-                            <span style="color: #94a3b8; font-size: 13px;">—</span>
-                        </div>
-                    </td>
-                    <td style="text-align: right; font-weight: 700; color: #1a3a6b;">
-                        ${esc(hours)} hrs/wk
-                    </td>
-                `;
-
-                assignedCoursesTbody.appendChild(newRow);
-
-                setTimeout(() => {
-                    newRow.style.background = '';
-                }, 1200);
-
-                if (assignedCoursesCount) {
-                    const currentCount = assignedCoursesTbody.querySelectorAll('tr.assigned-course-row').length;
-                    assignedCoursesCount.textContent = `${currentCount} assigned courses`;
-                }
-
-                applyAssignedCoursesFilters();
-            }
-
-            // 2. Also add entry to History table as "Not Evaluated" with rating "—"
-            if (historyTbody) {
-                const today = new Date();
-                const todayStr = today.toISOString().slice(0, 10);
-                const newHistRow = document.createElement('tr');
-                newHistRow.className = 'wk-history-row';
-                newHistRow.style.background = '#f0fdf4';
-                newHistRow.style.transition = 'background 1.5s ease';
-                newHistRow.dataset.week = 'Week 5';
-                newHistRow.dataset.month = 'March 2026';
-                newHistRow.dataset.sem = 'Semester 1 - 2026';
-                newHistRow.dataset.year = '2026';
-                newHistRow.dataset.course = code;
-                newHistRow.dataset.isOther = '1';
-                newHistRow.dataset.search = (code + ' ' + title + ' cover duty week 5 march 2026 not evaluated other cover ' + colleague).toLowerCase();
-
-                newHistRow.innerHTML = `
-                    <td>
-                        <div style="font-weight: 600; color: #0f1c2e;">${todayStr}</div>
-                        <div style="font-size: 11px; color: #64748b;">Week 5 &middot; Semester 1 - 2026</div>
-                    </td>
-                    <td>
-                        <span class="pill pill-muted" style="font-weight: 700;">${esc(code)}</span>
-                    </td>
-                    <td>
-                        <div style="font-weight: 600; color: #0f1c2e;">${esc(title)}</div>
-                    </td>
-                    <td>
-                        <span class="pill pill-muted"><i class="fa-solid fa-user-clock" style="margin-right: 3px;"></i> Cover Duty</span>
-                    </td>
-                    <td>
-                        <span style="color: #94a3b8; font-weight: 500;">—</span>
-                    </td>
-                    <td style="text-align: right;">
-                        <span class="pill pill-pending" style="background: #fef3c7; color: #92400e; font-size: 11px;">
-                            Not Evaluated
-                        </span>
-                    </td>
-                `;
-
-                historyTbody.insertBefore(newHistRow, historyTbody.firstChild);
-                setTimeout(() => { newHistRow.style.background = ''; }, 1200);
-
-                if (historyCountDisplay) {
-                    const totalHist = historyTbody.querySelectorAll('tr.wk-history-row').length;
-                    historyCountDisplay.textContent = `${totalHist} evaluation records`;
-                }
-
-                applyInstructorHistoryFilters();
-            }
-
-            notify(`Cover request accepted — ${code} added to assigned courses & history.`, true);
-        } else {
-            notify('Cover request declined and removed.', false);
-        }
+    typeFilter?.addEventListener('change', function () {
+        currentType = typeFilter.value.trim();
+        applyAssignedCoursesFilters();
     });
 
     // 3. Filter Controls for History Tab

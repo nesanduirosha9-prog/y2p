@@ -1,18 +1,30 @@
 <?php
 
-// Instructor Workload View — Overview / Assigned Work / History tabs, matching
-// the Figma "MyWorkload" wireframes. Tab switching + Accept/Reject are
-// DOM-only demo behavior (js/instructor/workload.js) — nothing persists.
+// My Workload (GET /workload, instructor\WorkloadController): a junior's own
+// workload statement for this semester. Phase 6.
+//   Overview       their row of the Coordinator's "Workload Allocation" (hours
+//                  and count per type), hours by course (per week / so far /
+//                  semester), their duties, their leave, the days they cover
+//   Assigned Work  My duties, My assigned courses
+//   History        evaluation history (still a fixture: Part 4 owns evaluations)
 use app\core\ViewHelpers;
 
-// $assignedCourses, $coverRequests, $evaluationHistory — the member's own lists
-// $overview — the Overview tab, worked out by WorkloadController::overview()
+// $assignedCourses  CourseWorkloadModel::forStaff()
+// $duties           DutyModel::forStaff() for this semester (+ my_how, my_note)
+// $overview         WorkloadController::overview()
+// $evaluationHistory  fixture
 $ov = $overview;
 $scoreBand = fn($n) => $n >= 4 ? 'high' : ($n >= 3 ? 'mid' : 'low');
-$fmtH = fn($h) => rtrim(rtrim(number_format($h, 1), '0'), '.');
+$fmtH = fn($h) => rtrim(rtrim(number_format((float) $h, 1), '0'), '.');
 $fmtDate = fn($iso) => (new DateTimeImmutable($iso))->format('D j M');
 $fmtRange = fn($from, $to) => $from === $to ? $fmtDate($from) : $fmtDate($from) . ' – ' . $fmtDate($to);
 $plural = fn($n, $word) => $n . ' ' . $word . ($n == 1 ? '' : 's');
+$today = date('Y-m-d');
+$HOW = ['auto' => 'Auto-allocated', 'requested' => 'Requested', 'manual' => 'Added by the Coordinator',
+        'cover' => 'Cover', 'replacement' => 'Replacement'];
+$upcoming = array_values(array_filter($duties, fn($d) => $d['date'] >= $today));
+$past = array_reverse(array_values(array_filter($duties, fn($d) => $d['date'] < $today)));
+$typeLabels = array_values(array_unique(array_column($assignedCourses, 'type_label')));
 ?>
 
 <div class="wk-container">
@@ -23,7 +35,7 @@ $plural = fn($n, $word) => $n . ' ' . $word . ($n == 1 ? '' : 's');
         </button>
         <button type="button" class="wk-tab" data-tab="assigned">
             <i class="fa-solid fa-layer-group"></i> Assigned Work
-            <span class="wk-tab-dot" id="wkAssignedDot"></span>
+            <?php if ($upcoming): ?><span class="wk-tab-dot show" title="<?= count($upcoming) ?> upcoming dut<?= count($upcoming) === 1 ? 'y' : 'ies' ?>"></span><?php endif; ?>
         </button>
         <button type="button" class="wk-tab" data-tab="history">
             <i class="fa-solid fa-list-check"></i> History
@@ -45,38 +57,78 @@ $plural = fn($n, $word) => $n . ' ' . $word . ($n == 1 ? '' : 's');
             <div class="wk-stat-card tone-blue">
                 <span class="wk-stat-icon"><i class="fa-regular fa-clock"></i></span>
                 <div>
-                    <p class="wk-stat-num"><?= $fmtH($ov['weekly']) ?> h</p>
-                    <p class="wk-stat-name">Per week</p>
+                    <p class="wk-stat-num"><?= $fmtH($ov['total']) ?> h</p>
+                    <p class="wk-stat-name">This semester · <?= $plural($ov['tasks'], 'task') ?></p>
                 </div>
             </div>
             <div class="wk-stat-card tone-green">
                 <span class="wk-stat-icon"><i class="fa-solid fa-check"></i></span>
                 <div>
-                    <p class="wk-stat-num"><?= $fmtH($ov['done']) ?> <small>/ <?= $fmtH($ov['planned']) ?> h</small></p>
-                    <p class="wk-stat-name">Taught so far</p>
+                    <?php if ($ov['soFarOf'] > 0): ?>
+                        <p class="wk-stat-num"><?= $fmtH($ov['soFar']) ?> <small>/ <?= $fmtH($ov['soFarOf']) ?> h</small></p>
+                        <p class="wk-stat-name" title="Practicals, tutorials and lectures: finished weeks, less sessions missed on leave">Weekly work so far</p>
+                    <?php else: ?>
+                        <p class="wk-stat-num"><span class="wk-dash">—</span></p>
+                        <p class="wk-stat-name">No weekly sessions this semester</p>
+                    <?php endif; ?>
                 </div>
             </div>
             <div class="wk-stat-card tone-amber">
-                <span class="wk-stat-icon"><i class="fa-regular fa-calendar-xmark"></i></span>
+                <span class="wk-stat-icon"><i class="fa-regular fa-calendar-check"></i></span>
                 <div>
-                    <p class="wk-stat-num"><?= $plural($ov['leaveDays'], 'day') ?></p>
-                    <p class="wk-stat-name">On leave</p>
+                    <p class="wk-stat-num"><?= $ov['duties'] ?> <small><?= $ov['duties'] === 1 ? 'duty' : 'duties' ?></small></p>
+                    <p class="wk-stat-name"><?= $ov['dutiesNext'] ?> to come · <?= $fmtH($ov['dutyHours']) ?> h</p>
                 </div>
             </div>
             <div class="wk-stat-card tone-purple">
                 <span class="wk-stat-icon"><i class="fa-solid fa-people-arrows"></i></span>
                 <div>
-                    <p class="wk-stat-num"><?= $plural(count($ov['covering']), 'day') ?></p>
-                    <p class="wk-stat-name">Covering others</p>
+                    <p class="wk-stat-num"><?= $plural($ov['leaveDays'], 'day') ?> <small>leave</small></p>
+                    <p class="wk-stat-name">Covering others <?= $plural(count($ov['covering']), 'time') ?></p>
                 </div>
             </div>
         </div>
+
+        <!-- Their row of the Coordinator's "Workload Allocation" -->
+        <?php if ($ov['load']): ?>
+        <div class="wk-table-card">
+            <div class="wk-table-header">
+                <div>
+                    <p>Your workload this semester</p>
+                    <span class="wk-table-header-hint">The same figures the Workload Coordinator sees: hours (and how many) per kind of work</span>
+                </div>
+            </div>
+            <div class="dir-scroll">
+                <table class="dir-table wk-hours-table" id="wkLoadTable">
+                    <thead>
+                        <tr>
+                            <?php foreach ($ov['loadColumns'] as $label): ?>
+                                <th class="num"><?= htmlspecialchars($label) ?></th>
+                            <?php endforeach; ?>
+                            <th class="num">Total</th>
+                            <th class="num">Tasks</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <?php foreach (array_keys($ov['loadColumns']) as $key): $t = $ov['load']['by_type'][$key]; ?>
+                                <td class="num"><?= $t['count'] ? $fmtH($t['hours']) . ' h <span class="wk-count">(' . $t['count'] . ')</span>' : '<span class="wk-dash">—</span>' ?></td>
+                            <?php endforeach; ?>
+                            <td class="num"><strong><?= $fmtH($ov['load']['hours']) ?> h</strong></td>
+                            <td class="num"><?= (int) $ov['load']['courses'] ?></td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        <?php endif; ?>
 
         <!-- Where the hours go, per course -->
         <div class="wk-table-card">
             <div class="wk-table-header">
                 <p>Hours by course</p>
             </div>
+            <?php if ($ov['courses']): ?>
             <div class="dir-scroll">
                 <table class="dir-table wk-hours-table">
                     <thead>
@@ -99,11 +151,11 @@ $plural = fn($n, $word) => $n . ' ' . $word . ($n == 1 ? '' : 's');
                                         <span class="lec-name"><?= htmlspecialchars($c['name']) ?></span>
                                     </div>
                                 </td>
-                                <td><?= htmlspecialchars($c['role']) ?></td>
-                                <td><?= htmlspecialchars($c['schedule']) ?></td>
-                                <td class="num"><?= $fmtH($c['weekly']) ?> h</td>
+                                <td><?= htmlspecialchars($c['role']) ?><?php if ($c['role'] !== $c['type']): ?><span class="wk-sub"><?= htmlspecialchars($c['type']) ?></span><?php endif; ?></td>
+                                <td><?= $c['schedule'] !== '' ? htmlspecialchars($c['schedule']) : '<span class="wk-dash">Outside the timetable</span>' ?></td>
+                                <td class="num"><?= $c['weekly'] === null ? '<span class="wk-dash">—</span>' : $fmtH($c['weekly']) . ' h' ?></td>
                                 <td class="num" <?= $c['missed'] ? 'title="' . $fmtH($c['missed']) . ' h missed while on leave"' : '' ?>>
-                                    <?= $fmtH($c['done']) ?> h
+                                    <?= $c['done'] === null ? '<span class="wk-dash">—</span>' : $fmtH($c['done']) . ' h' ?>
                                 </td>
                                 <td class="num"><?= $fmtH($c['planned']) ?> h</td>
                                 <td>
@@ -117,15 +169,17 @@ $plural = fn($n, $word) => $n . ' ' . $word . ($n == 1 ? '' : 's');
                             </tr>
                         <?php endforeach; ?>
                         <tr class="wk-total-row">
-                            <td colspan="3">Total</td>
-                            <td class="num"><?= $fmtH($ov['weekly']) ?> h</td>
-                            <td class="num"><?= $fmtH($ov['done']) ?> h</td>
-                            <td class="num"><?= $fmtH($ov['planned']) ?> h</td>
+                            <td colspan="4">Total</td>
+                            <td class="num"><?= $fmtH($ov['soFar']) ?> h</td>
+                            <td class="num"><?= $fmtH(array_sum(array_column($ov['courses'], 'planned'))) ?> h</td>
                             <td></td>
                         </tr>
                     </tbody>
                 </table>
             </div>
+            <?php else: ?>
+                <p class="dir-empty">You are not on any course this semester yet.</p>
+            <?php endif; ?>
         </div>
 
         <div class="wk-overview-pair">
@@ -162,15 +216,15 @@ $plural = fn($n, $word) => $n . ' ' . $word . ($n == 1 ? '' : 's');
                 <?php endif; ?>
             </div>
 
-            <!-- Days covering for others (leave_days.cover_code) -->
+            <!-- Covering for colleagues: named on their leave, or swapped onto their duty -->
             <div class="wk-table-card">
                 <div class="wk-table-header">
                     <p>Covering for colleagues</p>
                 </div>
                 <?php if ($ov['covering']): ?>
                     <div class="dir-scroll">
-                        <table class="dir-table">
-                            <thead><tr><th>Date</th><th>For</th><th>Hours</th><th class="num">Status</th></tr></thead>
+                        <table class="dir-table" id="wkCoveringTable">
+                            <thead><tr><th>Date</th><th>For</th><th>What</th><th>Hours</th><th class="num">Status</th></tr></thead>
                             <tbody>
                                 <?php foreach ($ov['covering'] as $cv): ?>
                                     <tr>
@@ -178,9 +232,10 @@ $plural = fn($n, $word) => $n . ' ' . $word . ($n == 1 ? '' : 's');
                                         <td>
                                             <div class="lec-identity">
                                                 <?= ViewHelpers::codeBadge($cv['for_code'], 'staff', $cv['for_name']) ?>
-                                                <span class="lec-name"><?= htmlspecialchars($cv['for_name']) ?></span>
+                                                <?php if ($cv['for_name'] !== $cv['for_code']): ?><span class="lec-name"><?= htmlspecialchars($cv['for_name']) ?></span><?php endif; ?>
                                             </div>
                                         </td>
+                                        <td><?= htmlspecialchars($cv['what']) ?></td>
                                         <td><?= htmlspecialchars($cv['hours']) ?></td>
                                         <td class="num"><span class="wk-state <?= $cv['upcoming'] ? 'is-upcoming' : '' ?>"><?= $cv['upcoming'] ? 'Upcoming' : 'Done' ?></span></td>
                                     </tr>
@@ -196,73 +251,53 @@ $plural = fn($n, $word) => $n . ' ' . $word . ($n == 1 ? '' : 's');
     </div>
 
     <div class="wk-body" id="wk-panel-assigned" hidden>
-        <!-- Cover Staff Requests -->
+        <!-- My duties: what the Workload Coordinator put you on this semester -->
         <div class="wk-table-card">
             <div class="wk-table-header">
                 <div>
-                    <p>Cover Staff Requests</p>
-                    <span class="wk-table-header-hint">Sessions you have been asked to cover while a colleague is on leave</span>
+                    <p><i class="fa-regular fa-calendar-check" style="color:#1a3a6b;margin-right:6px;"></i>My duties</p>
+                    <span class="wk-table-header-hint">Dated duties you are on this semester. They also show in your timetable.</span>
                 </div>
-                <span class="wk-table-header-hint" id="wkPendingPill"><?= count($coverRequests) ?> pending</span>
+                <span class="wk-table-header-hint" id="wkDutyCount"><?= count($upcoming) ?> to come · <?= count($past) ?> done</span>
             </div>
+            <?php if ($duties): ?>
             <div class="dir-scroll">
-                <table class="dir-table" id="coverRequestsTable">
+                <table class="dir-table" id="wkDutiesTable">
                     <thead>
                         <tr>
-                            <th style="width: 120px;">Course Code</th>
-                            <th style="min-width: 180px;">Course Name</th>
-                            <th style="width: 150px;">Date</th>
+                            <th style="width: 130px;">Date</th>
                             <th style="width: 120px;">Time</th>
-                            <th style="min-width: 180px;">Covering For</th>
-                            <th style="min-width: 180px;">Lecturer in Charge</th>
-                            <th style="width: 140px;">Role</th>
-                            <th style="width: 170px; text-align: right;">Action</th>
+                            <th style="width: 110px;">Course</th>
+                            <th style="min-width: 200px;">Duty</th>
+                            <th style="width: 110px;">Lecturer</th>
+                            <th style="min-width: 170px;">How</th>
+                            <th style="width: 100px;" class="num">Status</th>
                         </tr>
                     </thead>
-                    <tbody id="wkCoverList">
-                        <?php foreach ($coverRequests as $cr):
-                            $day = new DateTime($cr['date']);
-                            $schedule = $day->format('D j M') . ', ' . $cr['time_from'] . '–' . $cr['time_to'];
-                        ?>
-                            <tr class="wk-cover-item" data-id="<?= $cr['id'] ?>"
-                                data-code="<?= htmlspecialchars($cr['code']) ?>"
-                                data-name="<?= htmlspecialchars($cr['title']) ?>"
-                                data-lecturer-name="<?= htmlspecialchars($cr['lecturer_name']) ?>"
-                                data-lecturer-code="<?= htmlspecialchars($cr['lecturer_code']) ?>"
-                                data-colleague="<?= htmlspecialchars($cr['staff_on_leave']) ?>"
-                                data-schedule="<?= htmlspecialchars($schedule) ?>"
-                                data-credits="<?= (int)$cr['credits'] ?>"
-                                data-year="<?= (int)$cr['year'] ?>"
-                                data-program="<?= htmlspecialchars($cr['program']) ?>"
-                                data-role="<?= htmlspecialchars($cr['role']) ?>"
-                                data-hours="<?= (int)$cr['hours'] ?>"
-                                data-sessions="<?= htmlspecialchars(implode(',', $cr['sessions'] ?? [])) ?>">
-                                <td><?= \app\core\ViewHelpers::codeBadge($cr['code'], 'course', $cr['title']) ?></td>
-                                <td><strong><?= htmlspecialchars($cr['title']) ?></strong></td>
-                                <td style="white-space: nowrap;"><?= $day->format('D, j M Y') ?></td>
-                                <td style="white-space: nowrap;"><?= htmlspecialchars($cr['time_from']) ?> – <?= htmlspecialchars($cr['time_to']) ?></td>
+                    <tbody>
+                        <?php foreach (array_merge($upcoming, $past) as $d): $isPast = $d['date'] < $today; ?>
+                            <tr class="<?= $isPast ? 'wk-row-past' : '' ?>">
+                                <td style="white-space: nowrap;"><?= htmlspecialchars($fmtDate($d['date'])) ?></td>
+                                <td style="white-space: nowrap;"><?= sprintf('%d:00 – %d:00', $d['start_hour'], $d['start_hour'] + $d['duration_hours']) ?></td>
+                                <td><?= ViewHelpers::codeBadge($d['course'], 'course', $d['course_name']) ?></td>
                                 <td>
-                                    <div class="tag-row">
-                                        <?= \app\core\ViewHelpers::codeBadge($cr['staff_code'], 'staff', $cr['staff_on_leave']) ?>
-                                        <span><?= htmlspecialchars($cr['staff_on_leave']) ?></span>
-                                    </div>
+                                    <strong><?= htmlspecialchars($d['duty']) ?></strong>
+                                    <?php if ($d['room'] !== ''): ?><span class="wk-sub"><?= htmlspecialchars($d['room']) ?></span><?php endif; ?>
                                 </td>
+                                <td><?= ViewHelpers::codeBadge($d['requester'], 'lecturer', $d['requester_name']) ?></td>
                                 <td>
-                                    <div class="tag-row">
-                                        <?= \app\core\ViewHelpers::codeBadge($cr['lecturer_code'], 'lecturer', $cr['lecturer_name']) ?>
-                                        <span><?= htmlspecialchars($cr['lecturer_name']) ?></span>
-                                    </div>
+                                    <?= htmlspecialchars($HOW[$d['my_how']] ?? $d['my_how']) ?>
+                                    <?php if ($d['my_note'] !== ''): ?><span class="wk-sub"><?= htmlspecialchars($d['my_note']) ?></span><?php endif; ?>
                                 </td>
-                                <td><?= htmlspecialchars($cr['role']) ?></td>
-                                <td style="text-align: right; white-space: nowrap;">
-                                    <button type="button" class="btn-primary-sm" data-accept="<?= $cr['id'] ?>">Accept</button>
-                                    <button type="button" class="btn-secondary-sm" data-reject="<?= $cr['id'] ?>">Decline</button>
-                                </td>
+                                <td class="num"><span class="wk-state <?= $isPast ? '' : 'is-upcoming' ?>"><?= $isPast ? 'Done' : 'Upcoming' ?></span></td>
                             </tr>
                         <?php endforeach; ?>
                     </tbody>
                 </table>
             </div>
+            <?php else: ?>
+                <p class="dir-empty">No duties this semester.</p>
+            <?php endif; ?>
         </div>
 
         <!-- Assigned Courses Table -->
@@ -270,12 +305,11 @@ $plural = fn($n, $word) => $n . ' ' . $word . ($n == 1 ? '' : 's');
             <div class="wk-table-header">
                 <div>
                     <p><i class="fa-solid fa-book-open" style="color:#1a3a6b;margin-right:6px;"></i>My Assigned Courses</p>
-                    <span class="wk-table-header-hint">Active course modules and accepted cover duties</span>
+                    <span class="wk-table-header-hint">Courses the Workload Coordinator put you on this semester</span>
                 </div>
-                <span class="wk-table-header-hint" id="wkAssignedCoursesCount"><?= count($assignedCourses ?? []) ?> assigned courses</span>
+                <span class="wk-table-header-hint" id="wkAssignedCoursesCount"><?= $plural(count($assignedCourses), 'assigned course') ?></span>
             </div>
 
-            <!-- Filter Controls for Assigned Courses (Matching Lecturer's View) -->
             <div class="dir-controls" style="margin-bottom: 0;">
                 <div class="search-box">
                     <i class="fa-solid fa-magnifying-glass"></i>
@@ -298,16 +332,14 @@ $plural = fn($n, $word) => $n . ' ' . $word . ($n == 1 ? '' : 's');
 
                 <div class="session-dropdown-wrapper">
                     <label for="wkSessionTypeFilter" class="session-filter-label">
-                        <i class="fa-solid fa-layer-group"></i> Session:
+                        <i class="fa-solid fa-layer-group"></i> Type:
                     </label>
                     <div class="session-select-box">
                         <select id="wkSessionTypeFilter" class="session-dropdown">
-                            <option value="">All Session Types</option>
-                            <option value="Lectures">Lectures</option>
-                            <option value="Tutorials">Tutorials</option>
-                            <option value="Lab Sessions">Lab Sessions</option>
-                            <option value="Practicals">Practicals</option>
-                            <option value="Assignments">Assignments</option>
+                            <option value="">All types</option>
+                            <?php foreach ($typeLabels as $label): ?>
+                                <option value="<?= htmlspecialchars($label) ?>"><?= htmlspecialchars($label) ?></option>
+                            <?php endforeach; ?>
                         </select>
                         <i class="fa-solid fa-chevron-down select-chevron"></i>
                     </div>
@@ -320,53 +352,53 @@ $plural = fn($n, $word) => $n . ' ' . $word . ($n == 1 ? '' : 's');
                         <tr>
                             <th style="width: 120px;">Course Code</th>
                             <th style="min-width: 220px;">Course Name</th>
-                            <th style="width: 80px;">Credits</th>
+                            <th style="width: 150px;">Role</th>
                             <th style="width: 90px;">Year</th>
                             <th style="width: 90px;">Program</th>
                             <th style="min-width: 130px;">Lecturers</th>
                             <th style="min-width: 150px;">Other Instructors</th>
-                            <th style="width: 110px; text-align: right;">Weekly Hours</th>
+                            <th style="width: 120px; text-align: right;">This semester</th>
                         </tr>
                     </thead>
                     <tbody id="assignedCoursesTbody">
-                        <?php foreach (($assignedCourses ?? []) as $ac): ?>
+                        <?php foreach ($assignedCourses as $ac): ?>
                             <?php
-                            $lecCodes = array_column($ac['lecturers'] ?? [], 'code');
-                            $lecNames = array_column($ac['lecturers'] ?? [], 'name');
-                            $instCodes = array_column($ac['other_instructors'] ?? [], 'code');
-                            $instNames = array_column($ac['other_instructors'] ?? [], 'name');
-                            $sessionsList = (array)($ac['sessions'] ?? []);
-                            $searchStr = strtolower($ac['code'] . ' ' . $ac['name'] . ' ' . implode(' ', $lecCodes) . ' ' . implode(' ', $lecNames) . ' ' . implode(' ', $instCodes) . ' ' . implode(' ', $instNames) . ' ' . implode(' ', $sessionsList));
+                            $lecCodes = array_column($ac['lecturers'], 'code');
+                            $lecNames = array_column($ac['lecturers'], 'name');
+                            $instCodes = array_column($ac['other_instructors'], 'code');
+                            $instNames = array_column($ac['other_instructors'], 'name');
+                            $when = implode(' · ', array_map(fn($x) => ucfirst($x['day']) . ' ' . $x['start_hour'] . ':00–' . ($x['start_hour'] + $x['duration_hours']) . ':00', $ac['sessions']));
+                            $searchStr = strtolower($ac['code'] . ' ' . $ac['name'] . ' ' . $ac['role'] . ' ' . $ac['type_label'] . ' ' . implode(' ', $lecCodes) . ' ' . implode(' ', $lecNames) . ' ' . implode(' ', $instCodes) . ' ' . implode(' ', $instNames));
                             ?>
                             <tr class="assigned-course-row"
                                 data-code="<?= htmlspecialchars($ac['code']) ?>"
                                 data-name="<?= htmlspecialchars($ac['name']) ?>"
-                                data-year="<?= (int)$ac['year'] ?>"
+                                data-year="<?= (int) $ac['year'] ?>"
                                 data-program="<?= htmlspecialchars($ac['program']) ?>"
-                                data-sessions="<?= htmlspecialchars(implode(',', $sessionsList)) ?>"
+                                data-sessions="<?= htmlspecialchars($ac['type_label']) ?>"
                                 data-search="<?= htmlspecialchars($searchStr) ?>">
-                                <td><?= \app\core\ViewHelpers::codeBadge($ac['code'], 'course', $ac['name']) ?></td>
+                                <td><?= ViewHelpers::codeBadge($ac['code'], 'course', $ac['name']) ?></td>
                                 <td>
                                     <strong><?= htmlspecialchars($ac['name']) ?></strong>
                                     <div class="course-sessions-hint" style="font-size: 11.5px; color: #64748b; margin-top: 2px;">
-                                        <i class="fa-regular fa-clock"></i> <?= htmlspecialchars(implode(' · ', $sessionsList)) ?>
+                                        <i class="fa-regular fa-clock"></i> <?= $when !== '' ? htmlspecialchars($when) : 'Outside the timetable' ?>
                                     </div>
                                 </td>
-                                <td><?= (int)$ac['credits'] ?></td>
-                                <td><span class="pill pill-year-<?= (int)$ac['year'] ?>">Year <?= (int)$ac['year'] ?></span></td>
+                                <td><?= htmlspecialchars($ac['role']) ?><?php if ($ac['role'] !== $ac['type_label']): ?><span class="wk-sub"><?= htmlspecialchars($ac['type_label']) ?></span><?php endif; ?></td>
+                                <td><span class="pill pill-year-<?= (int) $ac['year'] ?>">Year <?= (int) $ac['year'] ?></span></td>
                                 <td><span class="pill pill-muted"><?= htmlspecialchars($ac['program']) ?></span></td>
                                 <td>
                                     <div class="tag-row">
-                                        <?php foreach (($ac['lecturers'] ?? []) as $lec): ?>
-                                            <span class="code-badge code-badge--lecturer" title="<?= htmlspecialchars($lec['name']) ?>"><?= htmlspecialchars($lec['code']) ?></span>
+                                        <?php foreach ($ac['lecturers'] as $lec): ?>
+                                            <?= ViewHelpers::codeBadge($lec['code'], 'lecturer', $lec['name']) ?>
                                         <?php endforeach; ?>
                                     </div>
                                 </td>
                                 <td>
                                     <div class="tag-row">
-                                        <?php if (!empty($ac['other_instructors'])): ?>
-                                            <?php foreach ($ac['other_instructors'] as $oInst): ?>
-                                                <span class="code-badge code-badge--staff" title="<?= htmlspecialchars($oInst['name']) ?>"><?= htmlspecialchars($oInst['code']) ?></span>
+                                        <?php if ($ac['other_instructors']): ?>
+                                            <?php foreach ($ac['other_instructors'] as $o): ?>
+                                                <?= ViewHelpers::codeBadge($o['code'], 'staff', $o['name']) ?>
                                             <?php endforeach; ?>
                                         <?php else: ?>
                                             <span style="color: #94a3b8; font-size: 13px;">—</span>
@@ -374,15 +406,15 @@ $plural = fn($n, $word) => $n . ' ' . $word . ($n == 1 ? '' : 's');
                                     </div>
                                 </td>
                                 <td style="text-align: right; font-weight: 700; color: #1a3a6b;">
-                                    <?= (int)$ac['hours'] ?> hrs/wk
+                                    <?= $fmtH($ac['hours']) ?> h
                                 </td>
                             </tr>
                         <?php endforeach; ?>
                     </tbody>
                 </table>
-                <p class="dir-empty" id="wkCoursesEmptyMsg" style="display: none; padding: 24px; text-align: center; color: #64748b;">No assigned courses match your filter criteria.</p>
+                <p class="dir-empty" id="wkCoursesEmptyMsg" style="<?= $assignedCourses ? 'display: none; ' : '' ?>padding: 24px; text-align: center; color: #64748b;"><?= $assignedCourses ? 'No assigned courses match your filter criteria.' : 'You are not on any course this semester yet.' ?></p>
             </div>
-            <p class="wk-footnote"><i class="fa-regular fa-circle-question"></i> All regular course assignments and accepted cover duties count toward your semester workload total.</p>
+            <p class="wk-footnote"><i class="fa-regular fa-circle-question"></i> Hours are for the whole semester, worked out the department's way (e.g. a practical's weekly hours × 15, a tutorial's × 2 for preparation). Duties are counted separately.</p>
         </div>
     </div>
 

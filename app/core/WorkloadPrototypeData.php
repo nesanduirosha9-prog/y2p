@@ -2,40 +2,35 @@
 
 namespace app\core;
 
-// WorkloadPrototypeData — the single fixture source behind the Workload Matrix,
-// the Duty Scheduler and the Evaluations dashboard.
+// WorkloadPrototypeData — fixture data that has no table yet: the teaching
+// calendar, and the roster / courses / evaluations the Evaluations screens
+// and the Activity Log still read.
 //
 // WHY THIS FILE EXISTS
-// Those three screens used to carry ~600 lines of literal arrays inside their
-// views, and they disagreed: the matrix claimed "18 junior staff / 14.2h target
-// / 3 flagged issues" while the scheduler claimed "18 active / week 5 / 1
-// overlap", all typed by hand. In the spreadsheet this replaces
-// (CurrentViews/Duty_Allocator_V8_25_II) there is one roster and one running
-// duty count, and assigning a duty in the scheduler is exactly what moves
-// someone up the matrix's load ranking. This file restores that: one roster,
-// one set of courses, one availability grid, and loads DERIVED from them by
-// staffLoad() rather than typed in.
+// The Workload Matrix, the Duty Scheduler and the Evaluations dashboard used
+// to carry ~600 lines of literal arrays inside their views, and they
+// disagreed. This file gave them one roster, one set of courses and one
+// calendar while the backend was built, one method at a time, each method
+// the shape its model would return.
 //
-// HOW IT DIES
-// Every method here is the shape the corresponding model will return, so the
-// backend lands one method at a time with no change to the views or the JS:
+// HOW IT DIES (what is left, and who replaces it)
+//   DONE in Part 1 (Workload), and deleted from this file:
+//     availability(), leave()        -> AvailabilityModel::grid() / leaveBetween()
+//     requests(), duties()           -> DutyRequestModel / DutyModel
+//     staffLoad()                    -> CourseWorkloadModel::staffLoad()
+//     allocationHistory()            -> AllocationLogModel::history()
+//     SLOTS, SLOT_HOURS, WEEKDAYS    -> DutyModel constants
+//   STILL HERE:
+//     calendar(), week(), day(), weekInfo(), currentSemester(), teachingWeeks()
+//                                    -> an academic calendar table (Part 3).
+//                                       Part 1 reads currentSemester() through
+//                                       CourseWorkloadModel::semesterStart/End()
+//     staff(), courses(), ENGAGEMENTS -> used by evaluationAssignments() (Part 4)
+//                                       and AuditPrototypeData (Part 3)
+//     evaluationAssignments(), evaluations(), simulatedEvaluation(),
+//     writtenEvaluations()           -> EvaluationModel (Part 4)
 //
-//   staff()        -> StaffModel::allocatableStaff()
-//   courses()      -> CourseWorkloadModel::forDepartment()   (needs
-//                     course_staff.engagement_type — see the plan)
-//   availability() -> AvailabilityModel::grid()              (needs the
-//                     staff_availability table)
-//   leave()        -> LeaveModel::approvedBetween()          (leave_requests
-//                     ALREADY exists — this is the cheapest one to make real)
-//   requests() / duties() -> DutyModel                       (needs duties +
-//                     duty_assignments)
-//   evaluations()  -> EvaluationModel::submitted()
-//   calendar()     -> AcademicCalendarModel (semester start + length)
-//   allocationHistory() -> AllocationHistoryModel            (needs
-//                     duty_assignments with how/note, and dated
-//                     course_staff rows instead of a current-only list)
-//
-// Nothing here writes anywhere. The prototype's edits live in the browser.
+// Nothing here writes anywhere.
 class WorkloadPrototypeData
 {
     // The five engagement types from the spreadsheet's P/T/AM column. Keys are
@@ -47,18 +42,6 @@ class WorkloadPrototypeData
         'coordination_lecture'  => 'Coordination (Lecture)',
         'coordination_project'  => 'Coordination (Projects)',
     ];
-
-    // The teaching day, as hour-range labels. Matches the timetable grid
-    // (8 AM – 4 PM, last block 16:00-17:00) and the spreadsheet's Time column.
-    public const SLOTS = ['8-9', '9-10', '10-11', '11-12', '12-1', '1-2', '2-3', '3-4'];
-
-    /** Hour each slot starts, 24h. Used by the allocator to compare slots. */
-    public const SLOT_HOURS = [
-        '8-9' => 8, '9-10' => 9, '10-11' => 10, '11-12' => 11,
-        '12-1' => 12, '1-2' => 13, '2-3' => 14, '3-4' => 15,
-    ];
-
-    public const WEEKDAYS = ['mon' => 'Monday', 'tue' => 'Tuesday', 'wed' => 'Wednesday', 'thu' => 'Thursday', 'fri' => 'Friday'];
 
     /**
      * Junior staff eligible for allocation — the spreadsheet's NameLists sheet.
@@ -130,142 +113,6 @@ class WorkloadPrototypeData
     }
 
     /**
-     * Weekly availability grid — the spreadsheet's Monday..Friday sheets, where
-     * each was a person x time-slot sheet of TRUE/FALSE. Here: free slots per
-     * weekday. Anything not listed is unavailable.
-     *
-     * Future shape: SELECT weekday, start_hour FROM staff_availability
-     *               WHERE staff_code = ?
-     */
-    public static function availability(): array
-    {
-        // Compact generator so the fixture stays readable. Each staff member
-        // gets a deterministic pattern seeded off their code, which keeps the
-        // demo stable between reloads while still looking varied.
-        $all = self::SLOTS;
-        $grid = [];
-        foreach (self::staff() as $i => $s) {
-            $row = [];
-            foreach (array_keys(self::WEEKDAYS) as $d => $day) {
-                $free = [];
-                foreach ($all as $j => $slot) {
-                    // Deterministic pseudo-pattern: ~65% free, varying by
-                    // person and weekday.
-                    if ((($i * 7) + ($d * 3) + ($j * 5)) % 11 > 3) {
-                        $free[] = $slot;
-                    }
-                }
-                $row[$day] = array_values($free);
-            }
-            $grid[$s['code']] = $row;
-        }
-
-        // Make the grid agree with the duties that ship already assigned.
-        // Without this the board opens showing staff rostered onto slots the
-        // availability tab says they are busy in, and the prototype looks
-        // broken rather than opinionated. The ONE deliberate inconsistency is
-        // TSH on Tuesday: they are on leave that day but pre-assigned to
-        // duty-2, so the board has a real conflict to detect on first load.
-        //
-        // A leave cover counts too: they agreed to stand in for that person,
-        // so they are free for the duties they inherit — which is what lets
-        // the board offer "Use NJN" for TSH instead of a dead end.
-        foreach (self::duties() as $duty) {
-            $weekday = self::weekdayKeyFor($duty['date']);
-            if ($weekday === null) {
-                continue;
-            }
-            foreach ($duty['assigned'] as $code) {
-                foreach (array_filter([$code, self::coverFor($code, $duty['date'])]) as $who) {
-                    if (!isset($grid[$who])) {
-                        continue;
-                    }
-                    $grid[$who][$weekday] = array_values(array_unique(
-                        array_merge($grid[$who][$weekday], $duty['slots'])
-                    ));
-                }
-            }
-        }
-
-        return $grid;
-    }
-
-    /** 'mon'..'fri' for an ISO date, or null at the weekend. */
-    private static function weekdayKeyFor(string $iso): ?string
-    {
-        $key = strtolower((new \DateTime($iso))->format('D'));
-        return isset(self::WEEKDAYS[$key]) ? $key : null;
-    }
-
-    /**
-     * Approved leave. The allocator must exclude anyone whose leave covers the
-     * duty date — CurrentViews/script.js does this via getLeaveMap().
-     *
-     * `cover` is the per-day cover the instructor names when applying (the
-     * "Cover Staff by Date" step in instructor/leave.php), keyed by ISO date.
-     * The scheduler swaps that person in for any duty the absentee holds.
-     *
-     * Future shape: LeaveModel::approvedBetween($from, $to) over the EXISTING
-     * leave_requests table (migration 009). This is the cheapest gap to close.
-     */
-    public static function leave(): array
-    {
-        return [
-            ['code' => 'TSH', 'from' => self::day(1), 'to' => self::day(1), 'reason' => 'Medical',
-             'cover' => [self::day(1) => 'NJN']],
-            ['code' => 'GLS', 'from' => self::day(2), 'to' => self::day(4), 'reason' => 'Annual',
-             'cover' => [self::day(2) => 'AYS', self::day(3) => 'AYS', self::day(4) => 'WIJ']],
-            ['code' => 'MVT', 'from' => self::day(3), 'to' => self::day(3), 'reason' => 'Personal',
-             'cover' => [self::day(3) => 'ADM']],
-        ];
-    }
-
-    /** Who covers $code on $iso according to their leave, or null. */
-    private static function coverFor(string $code, string $iso): ?string
-    {
-        foreach (self::leave() as $l) {
-            if ($l['code'] === $code && $iso >= $l['from'] && $iso <= $l['to']) {
-                return $l['cover'][$iso] ?? null;
-            }
-        }
-        return null;
-    }
-
-    /**
-     * Lecturer duty requests awaiting triage — the spreadsheet's Request sheet,
-     * in the shape the lecturer's timetable sends them: a first date that
-     * repeats weekly for `weeks` weeks, the room of the session, and the
-     * instructors the lecturer named (`requested_staff`). `headcount` is the
-     * total needed, named ones included; the allocator fills the rest.
-     */
-    public static function requests(): array
-    {
-        return [
-            ['id' => 'req-1', 'requester' => 'YSR', 'requester_name' => 'Dr. Y. S. Rajapaksha',  'course' => 'IS 4115',  'duty' => 'In-class Assignment',            'room' => 'LT-201', 'date' => self::day(0), 'weeks' => 1, 'slots' => ['10-11', '11-12'],                                  'requested_staff' => [],             'headcount' => 3,  'note' => ''],
-            ['id' => 'req-2', 'requester' => 'AMD', 'requester_name' => 'Mr. Amod Pathirana',    'course' => 'CS 2314',  'duty' => 'Middleware In-class Assessment', 'room' => 'LAB-B',  'date' => self::day(1), 'weeks' => 4, 'slots' => ['1-2', '2-3'],                                      'requested_staff' => ['NNE', 'DUH'], 'headcount' => 4,  'note' => ''],
-            ['id' => 'req-3', 'requester' => 'NPK', 'requester_name' => 'Dr. N. P. Karunaratne', 'course' => 'IS 1212',  'duty' => 'Probability Lab Quiz',           'room' => 'LAB-A',  'date' => self::day(2), 'weeks' => 1, 'slots' => ['8-9', '9-10'],                                     'requested_staff' => ['NNE', 'GLS'], 'headcount' => 3,  'note' => 'Two lab rooms in parallel'],
-            ['id' => 'req-4', 'requester' => 'KGG', 'requester_name' => 'Dr. K. G. Gunawardena', 'course' => 'CS 2313',  'duty' => 'Architecture Lab Test',          'room' => 'LAB-C',  'date' => self::day(3), 'weeks' => 3, 'slots' => ['1-2', '2-3'],                                      'requested_staff' => ['PRL', 'DUH'], 'headcount' => 3,  'note' => ''],
-            ['id' => 'req-5', 'requester' => 'PDW', 'requester_name' => 'Prof. D. Wijesekara',   'course' => 'CS 2312',  'duty' => 'Computational Models Evaluation','room' => 'LT-301', 'date' => self::day(4), 'weeks' => 1, 'slots' => ['8-9', '9-10'],                                     'requested_staff' => [],             'headcount' => 6,  'note' => ''],
-            ['id' => 'req-6', 'requester' => 'GSR', 'requester_name' => 'Prof. G. Ranasinghe',   'course' => 'IS 4101',  'duty' => 'Final Year Project Vivas',       'room' => 'LT-401', 'date' => self::day(4), 'weeks' => 2, 'slots' => ['8-9', '9-10', '10-11', '11-12', '12-1', '1-2', '2-3'], 'requested_staff' => [],             'headcount' => 10, 'note' => 'All-day panel'],
-        ];
-    }
-
-    /**
-     * Duties already scheduled for the active week — the spreadsheet's Main
-     * sheet. `assigned` empty means the allocator has not run for that row.
-     */
-    public static function duties(): array
-    {
-        return [
-            ['id' => 'duty-1', 'requester' => 'DKF', 'requester_name' => 'Dr. K. Fernando',     'course' => 'CS 1308', 'course_name' => 'Foundations of Algorithms',   'duty' => 'Tutorial Session',      'date' => self::day(0), 'slots' => ['10-11', '11-12'], 'headcount' => 3, 'assigned' => ['TSR', 'BMC', 'PRL']],
-            ['id' => 'duty-2', 'requester' => 'CIK', 'requester_name' => 'Dr. C. Iddamalgoda',  'course' => 'CS 1312', 'course_name' => 'Operating System Concepts',   'duty' => 'Practical Lab','date' => self::day(1), 'slots' => ['8-9', '9-10'],    'headcount' => 3, 'assigned' => ['TSH', 'MVT', 'NNE']],
-            ['id' => 'duty-3', 'requester' => 'NAS', 'requester_name' => 'Dr. N. A. Silva',     'course' => 'IS 1214',  'course_name' => 'Data Structures and Algorithms', 'duty' => 'Lab Exam & Practical Evaluation', 'date' => self::day(2), 'slots' => ['1-2', '2-3'],     'headcount' => 3, 'assigned' => []],
-            ['id' => 'duty-4', 'requester' => 'CRC', 'requester_name' => 'Dr. C. R. Chandrasiri','course' => 'CS 2314','course_name' => 'Middleware Architecture',      'duty' => 'RPC Practical Supervision',         'date' => self::day(3), 'slots' => ['10-11', '11-12'], 'headcount' => 3, 'assigned' => []],
-            ['id' => 'duty-5', 'requester' => 'ENO', 'requester_name' => 'Dr. E. Osei',         'course' => 'CS 1309', 'course_name' => 'Database Management Systems', 'duty' => 'SQL Lab Assessment',                'date' => self::day(1), 'slots' => ['8-9'],            'headcount' => 2, 'assigned' => []],
-        ];
-    }
-
-    /**
      * The active week: the one today falls in, Monday to Friday. Everything
      * dated "this week" across the prototype hangs off this, so the demo
      * always opens on the real current week.
@@ -308,210 +155,6 @@ class WorkloadPrototypeData
         return $found;
     }
 
-    /**
-     * Derived load per staff member: how many course allocations they hold,
-     * their weekly hours from those, and how many duties they are booked for.
-     *
-     * This is the number the matrix's equity panel and the scheduler's
-     * allocator must agree on — computed from courses() + duties() rather than
-     * typed, so they cannot drift apart again.
-     */
-    public static function staffLoad(): array
-    {
-        $courses = self::courses();
-        $duties = self::duties();
-        $load = [];
-
-        foreach (self::staff() as $s) {
-            $load[$s['code']] = [
-                'code' => $s['code'],
-                'name' => $s['name'],
-                'active' => $s['active'],
-                'paused' => $s['paused'],
-                'courses' => 0,
-                'hours' => 0,
-                'duties' => 0,
-            ];
-        }
-
-        foreach ($courses as $c) {
-            foreach ($c['instructors'] as $code) {
-                if (!isset($load[$code])) {
-                    continue;
-                }
-                $load[$code]['courses']++;
-                $load[$code]['hours'] += $c['hours'];
-            }
-        }
-
-        foreach ($duties as $d) {
-            foreach ($d['assigned'] as $code) {
-                if (isset($load[$code])) {
-                    $load[$code]['duties']++;
-                }
-            }
-        }
-
-        return array_values($load);
-    }
-
-    // ------------------------------------------------------------------
-    // Allocation history
-    // ------------------------------------------------------------------
-
-    /**
-     * Every allocation before the current week, one record per staff member
-     * per event — what the Workload page's History tab reads. The current
-     * week is left out on purpose: the page supplies it live from the duty
-     * board and the matrix, so edits made there show up immediately.
-     *
-     * Record shape:
-     *   kind     'duty' | 'course'
-     *   date     ISO date; week = Monday of its teaching week
-     *   staff, course, course_name, lecturer, lecturer_name
-     *   title    duty name, or engagement label for course rows
-     *   slots    duty rows only
-     *   how      auto | manual | cover | replacement | removed   (duties)
-     *            allocated | added | removed                      (courses)
-     *   note     free text, e.g. 'covering NNE (leave)'
-     */
-    public static function allocationHistory(): array
-    {
-        return array_merge(self::courseHistory(), self::pastDuties());
-    }
-
-    /**
-     * Staff moved on or off a course during the current semester (dated from
-     * its start). Everything else about
-     * course allocation is derived from these plus courses(), so the history
-     * cannot disagree with the matrix.
-     */
-    private static function courseChanges(): array
-    {
-        $at = fn(int $days) => (new \DateTimeImmutable(self::currentSemester()['start']))->modify("+$days days")->format('Y-m-d');
-        return [
-            ['date' => $at(7), 'course' => 'CS 1308', 'staff' => 'KST', 'how' => 'removed', 'note' => 'temporarily paused'],
-            ['date' => $at(7), 'course' => 'CS 1308', 'staff' => 'WDI', 'how' => 'added',   'note' => 'replacing KST'],
-            ['date' => $at(14), 'course' => 'CS 1309', 'staff' => 'GLS', 'how' => 'removed', 'note' => 'moved to CS 2311'],
-            ['date' => $at(14), 'course' => 'CS 2311', 'staff' => 'GLS', 'how' => 'added',   'note' => 'moved from CS 1309'],
-            ['date' => $at(21), 'course' => 'IS 1211',  'staff' => 'JRA', 'how' => 'removed', 'note' => 'account deactivated'],
-            ['date' => $at(21), 'course' => 'IS 1214',  'staff' => 'AMJ', 'how' => 'added',   'note' => 'extra lab group'],
-        ];
-    }
-
-    /**
-     * The semester-start allocation plus the changes after it. The start is
-     * worked backwards from today's matrix: current instructors, minus anyone
-     * added later, plus anyone removed later.
-     */
-    private static function courseHistory(): array
-    {
-        $changes = self::courseChanges();
-        $semStart = self::currentSemester()['start'];
-
-        $out = [];
-        foreach (self::courses() as $c) {
-            $base = [
-                'kind'          => 'course',
-                'course'        => $c['code'],
-                'course_name'   => $c['name'],
-                'lecturer'      => $c['lecturer'],
-                'lecturer_name' => $c['lecturer_name'],
-                'title'         => self::ENGAGEMENTS[$c['engagement']] ?? $c['engagement'],
-                'slots'         => [],
-            ];
-
-            $mine = array_filter($changes, fn($ch) => $ch['course'] === $c['code']);
-            $added = array_column(array_filter($mine, fn($ch) => $ch['how'] === 'added'), 'staff');
-            $removed = array_column(array_filter($mine, fn($ch) => $ch['how'] === 'removed'), 'staff');
-            $initial = array_merge(array_diff($c['instructors'], $added), $removed);
-
-            foreach ($initial as $code) {
-                $out[] = $base + ['date' => $semStart, 'week' => $semStart, 'staff' => $code, 'how' => 'allocated', 'note' => 'semester start'];
-            }
-            foreach ($mine as $ch) {
-                $out[] = $base + [
-                    'date'  => $ch['date'],
-                    'week'  => self::weekInfo($ch['date'])['start'] ?? $ch['date'],
-                    'staff' => $ch['staff'],
-                    'how'   => $ch['how'],
-                    'note'  => $ch['note'],
-                ];
-            }
-        }
-        return $out;
-    }
-
-    /**
-     * Generated duties for every teaching week before the current one,
-     * allocated the way the Duty board does it: active, unpaused staff with
-     * the fewest duties so far. Deterministic (crc32-seeded, like
-     * simulatedEvaluation()), so every reload shows the same past. Uses this
-     * semester's course list for Semester 1 too — a fixture shortcut.
-     */
-    private static function pastDuties(): array
-    {
-        $titles = [
-            'practical'            => 'Lab Assessment',
-            'tutorial'             => 'Tutorial Quiz',
-            'assignment_marking'   => 'Assignment Marking Session',
-            'coordination_lecture' => 'Guest Lecture Support',
-            'coordination_project' => 'Project Progress Review',
-        ];
-        $courses = self::courses();
-        $codes = array_column(array_filter(self::staff(), fn($s) => $s['active'] && !$s['paused']), 'code');
-        $count = array_fill_keys($codes, 0);
-        $current = self::calendar()['current'];
-        $lastSlot = count(self::SLOTS) - 2;
-
-        $out = [];
-        foreach (self::teachingWeeks() as $tw) {
-            if ($tw['start'] === $current) {
-                continue;
-            }
-            $perWeek = 3 + crc32('week|' . $tw['start']) % 3;
-
-            for ($i = 0; $i < $perWeek; $i++) {
-                $h = crc32($tw['start'] . '|' . $i);
-                $c = $courses[$h % count($courses)];
-                $date = (new \DateTimeImmutable($tw['start']))->modify('+' . ($h % 5) . ' days')->format('Y-m-d');
-                $first = ($h >> 3) % ($lastSlot + 1);
-                $slots = [self::SLOTS[$first], self::SLOTS[$first + 1]];
-                $headcount = 2 + ($h >> 6) % 3;
-
-                // Fewest duties first; a seeded tiebreak so it isn't alphabetical.
-                $pool = $codes;
-                usort($pool, fn($a, $b) => ($count[$a] <=> $count[$b]) ?: (crc32($a . $date) <=> crc32($b . $date)));
-
-                foreach (array_slice($pool, 0, $headcount) as $k => $code) {
-                    $count[$code]++;
-                    $roll = crc32($code . '|' . $date . '|' . $i) % 12;
-                    $how = $roll === 0 ? 'cover' : ($roll === 1 ? 'manual' : 'auto');
-                    // The person covered is someone not picked for this duty.
-                    $note = $how === 'cover' ? 'covering ' . $pool[count($pool) - 1 - $k] . ' (leave)' : '';
-
-                    $out[] = [
-                        'kind'          => 'duty',
-                        'date'          => $date,
-                        'week'          => $tw['start'],
-                        'staff'         => $code,
-                        'course'        => $c['code'],
-                        'course_name'   => $c['name'],
-                        'lecturer'      => $c['lecturer'],
-                        'lecturer_name' => $c['lecturer_name'],
-                        'title'         => $titles[$c['engagement']] ?? 'Duty',
-                        'slots'         => $slots,
-                        'how'           => $how,
-                        'note'          => $note,
-                    ];
-                }
-            }
-        }
-        return $out;
-    }
-
-    // ------------------------------------------------------------------
-    // Academic calendar and evaluations
     // ------------------------------------------------------------------
 
     /**

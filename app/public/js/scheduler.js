@@ -15,7 +15,10 @@
 // Reject asks for the reason).
 //
 // Renders from the #schedData payload that WorkloadController::distribution()
-// emits, and runs the allocation rules against it in the browser. Which tab is
+// emits. The allocation rules also run here in the browser, for the instant
+// previews ("Can we fill it?", the swap list); every change is then saved by
+// the server (coordinator\DutiesController), which runs the same rules
+// again (DutyAllocator) and has the final word. Which tab is
 // showing is decided by workload_hub.js, which announces it with `hub:tab`.
 //
 // ─────────────────────────────────────────────────────────────────────────────

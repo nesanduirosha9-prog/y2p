@@ -68,8 +68,8 @@ class DutyRequestsController extends Controller
         }
 
         // Active juniors, and whether each is free in that weekly slot
-        // (Who's free's rule: their busy hours and the sessions of the
-        // courses they are on). Leave and duties depend on the date, so the
+        // (Who's free's rule: the sessions of the courses they are on that
+        // their type attends). Leave and duties depend on the date, so the
         // Coordinator's preview checks those per date.
         $model  = new CourseWorkloadModel();
         $sem    = CourseWorkloadModel::semesterNumber();

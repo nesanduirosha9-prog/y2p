@@ -9,12 +9,11 @@ use PDO;
 // free), and who is on leave. The Duty Scheduler (js/scheduler.js) reads both,
 // and so will the server-side allocator in Phase 3.
 //
-// Reads only. Nothing here writes to the database.
+// Reads only.
 //
 // grid()          free slots per person per weekday. Everyone starts FREE in
-//                 every slot (decision D4), and these take slots away:
-//                   1. staff_busy_slots (043): hours the person marked busy
-//                   2. timetable_sessions (005): for every course the
+//                 every slot (decision D4), and this takes slots away:
+//                   timetable_sessions (005): for every course the
 //                      Coordinator put someone on, the sessions its TYPE
 //                      attends (CourseWorkloadModel::ATTENDS): Practicals ->
 //                      its lab/practical sessions, Tutorials -> its tutorial
@@ -34,8 +33,9 @@ use PDO;
 //                 leave) is open. leave_requests has no status column, so
 //                 every leave row counts as approved.
 //
-// Both return exactly the shapes WorkloadPrototypeData::availability() and
-// ::leave() returned, so js/scheduler.js does not change.
+// Both return the shapes js/scheduler.js reads (#schedData availability and
+// leave), the same ones the prototype's fixture had, so the script was
+// switched to real data without changing it.
 class AvailabilityModel
 {
     /**
@@ -52,18 +52,11 @@ class AvailabilityModel
         $pdo = Database::getConnection();
 
         // $busy[code][day][hour] = true for every busy hour.
+        // (There are no personal "busy hours": decided 2026-11-28, a person's
+        // week is what the Coordinator assigned, plus duties and leave.)
         $busy = [];
 
-        // 1. Hours people marked as busy. One row = one hour.
-        $rows = $pdo->query(
-            "SELECT staff_code, day_of_week, start_hour FROM staff_busy_slots"
-        )->fetchAll(PDO::FETCH_ASSOC);
-
-        foreach ($rows as $r) {
-            $busy[$r['staff_code']][$r['day_of_week']][(int) $r['start_hour']] = true;
-        }
-
-        // 2. The sessions each course's type attends.
+        // The sessions each course's type attends.
         // First: course code => its instructors and the session types they
         // attend (only courses whose type attends sessions at all).
         $attending = [];

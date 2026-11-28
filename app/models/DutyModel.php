@@ -14,9 +14,9 @@ use PDO;
 //      slotsFor() below, Phase 2);
 //   2. the duty tables: duties (046) and who is on each one,
 //      duty_assignments (047).
-//      Reads:  between() / find()  one duty in exactly the shape
-//              WorkloadPrototypeData::duties() had, so js/scheduler.js
-//              keeps working, plus the keys the server needs.
+//      Reads:  between() / find()  one duty in the shape js/scheduler.js
+//              draws (it began as the prototype's fixture shape), plus
+//              the keys the server needs.
 //      Writes: create()  a new duty (by hand, or one week of an approved
 //              request);
 //              cancel()  an upcoming duty is called off: a 'cancelled'
@@ -113,6 +113,26 @@ class DutyModel
     public function between(string $from, string $to): array
     {
         return $this->fetch('d.duty_date BETWEEN :from AND :to', ['from' => $from, 'to' => $to]);
+    }
+
+    /**
+     * $staff's duties dated $from..$to (their My Workload page), in the
+     * between() shape plus how THEY got on it:
+     *   [... duty keys ..., 'my_how' => 'cover', 'my_note' => 'covering MKO (Sick leave)']
+     */
+    public function forStaff(string $staff, string $from, string $to): array
+    {
+        $out = [];
+        foreach ($this->between($from, $to) as $d) {
+            if (!in_array($staff, $d['assigned'], true)) {
+                continue;
+            }
+            $via = (array) $d['via'];
+            $d['my_how']  = $via[$staff]['how'] ?? 'auto';
+            $d['my_note'] = $via[$staff]['note'] ?? '';
+            $out[] = $d;
+        }
+        return $out;
     }
 
     /**

@@ -5,25 +5,35 @@ namespace app\controllers\instructor;
 use app\core\Controller;
 use app\core\Request;
 use app\core\WorkloadPrototypeData;
+use app\models\CourseWorkloadModel;
+use app\models\DutyModel;
 use app\models\LeaveRequestModel;
 use app\models\NotificationModel;
 
-// WorkloadController (instructor): "My Workload" page.
+// WorkloadController (instructor): the "My Workload" page (GET /workload),
+// a junior's own workload statement for the current semester. Phase 6.
 //
-// The Overview tab is the member's workload statement for the current
-// semester — the numbers they would otherwise add up by hand for a report or
-// a conversation with the Coordinator. See overview(). Where each part comes
-// from, and what replaces the fixtures:
+// Overview tab
+//   - this semester: their row of the Coordinator's "Workload Allocation"
+//     (CourseWorkloadModel::staffLoad(): hours and count per type, total
+//     hours, tasks): the same numbers the Coordinator sees;
+//   - per course: role, the sessions they attend, hours per week, so far
+//     and for the semester (forStaff());
+//   - their duties this semester (counted separately: the spreadsheet's
+//     total does not include duties);
+//   - their own leave, and the days they cover for colleagues: leave days
+//     that name them as cover, plus duties they were swapped onto as cover.
+// Assigned Work tab
+//   - My duties (upcoming first, then past) and My assigned courses.
+//     (No personal "busy hours": decided 2026-11-28. Everything a person has
+//     belongs on their calendar, and Who's free uses only what the
+//     Coordinator assigned, duties and leave.)
+// Evaluation History tab: still a fixture (Part 4 owns evaluations).
 //
-//   courses + weekly hours   fixture $assignedCourses['slots']
-//                            -> course_staff JOIN timetable_sessions
-//   semester / week number   WorkloadPrototypeData::currentSemester()
-//                            -> an academic_calendar table
-//   last rating per course   fixture $evaluationHistory -> evaluations
-//   leave taken, covers owed LIVE: LeaveRequestModel::forRequester() / coveredBy()
-//                            (plus a few sample cover days — see overview())
-//
-// The cover requests and evaluation history lists are still fixtures too.
+// "So far" for a course is its hours per week x finished teaching weeks,
+// less the hours of its sessions that fell on the member's own leave. Only
+// work done every week (Practicals, Tutorials, TAL lectures) has a "so far";
+// Assignment Marking and Coordination show their semester hours only.
 class WorkloadController extends Controller
 {
     public function __construct()
@@ -48,120 +58,12 @@ class WorkloadController extends Controller
             return '';
         }
 
-        $assignedCourses = [
-            [
-                'code' => 'CS1101',
-                'name' => 'Introduction to Programming',
-                'credits' => 3,
-                'year' => 1,
-                'program' => 'CS',
-                'lecturers' => [
-                    ['code' => 'DSC', 'name' => 'Dr. S. Chandrasekara'],
-                ],
-                'other_instructors' => [
-                    ['code' => 'MKA', 'name' => 'Mr. K. Abeywickrama'],
-                ],
-                'role' => 'Practical Support',
-                'sessions' => ['Lectures', 'Practicals', 'Lab Sessions'],
-                'hours' => 4,
-                'schedule' => 'Mon, Wed · 09:00 - 11:00',
-                'slots' => [['day' => 'mon', 'from' => '09:00', 'to' => '11:00'], ['day' => 'wed', 'from' => '09:00', 'to' => '11:00']],
-            ],
-            [
-                'code' => 'CS2201',
-                'name' => 'Data Structures & Algorithms',
-                'credits' => 4,
-                'year' => 2,
-                'program' => 'CS',
-                'lecturers' => [
-                    ['code' => 'PRM', 'name' => 'Prof. R. Munasinghe'],
-                ],
-                'other_instructors' => [
-                    ['code' => 'MAB', 'name' => 'Mr. A. Balasuriya'],
-                ],
-                'role' => 'Tutorial Support',
-                'sessions' => ['Lectures', 'Tutorials', 'Assignments'],
-                'hours' => 3,
-                'schedule' => 'Tue · 13:00 - 16:00',
-                'slots' => [['day' => 'tue', 'from' => '13:00', 'to' => '16:00']],
-            ],
-            [
-                'code' => 'CS3301',
-                'name' => 'Software Engineering',
-                'credits' => 4,
-                'year' => 3,
-                'program' => 'CS',
-                'lecturers' => [
-                    ['code' => 'DSC', 'name' => 'Dr. S. Chandrasekara'],
-                    ['code' => 'PKA', 'name' => 'Prof. K. Abeysekara'],
-                ],
-                'other_instructors' => [
-                    ['code' => 'MNA', 'name' => 'Ms. N. Amarasinghe'],
-                ],
-                'role' => 'Lab Lead',
-                'sessions' => ['Lectures', 'Tutorials', 'Lab Sessions'],
-                'hours' => 3,
-                'schedule' => 'Thu · 10:00 - 13:00',
-                'slots' => [['day' => 'thu', 'from' => '10:00', 'to' => '13:00']],
-            ],
-            [
-                'code' => 'CS3401',
-                'name' => 'Fundamentals of Computing Lab',
-                'credits' => 3,
-                'year' => 1,
-                'program' => 'CS',
-                'lecturers' => [
-                    ['code' => 'DNP', 'name' => 'Dr. N. Perera'],
-                ],
-                'other_instructors' => [],
-                'role' => 'Lab Supervisor',
-                'sessions' => ['Lectures', 'Practicals', 'Lab Sessions'],
-                'hours' => 3,
-                'schedule' => 'Fri · 14:00 - 17:00',
-                'slots' => [['day' => 'fri', 'from' => '14:00', 'to' => '17:00']],
-            ],
-        ];
-
-        // Cover requests from colleagues going on leave (was hardcoded in the
-        // view; the Overview needs them too).
-        $coverRequests = [
-            [
-                'id' => 1,
-                'code' => 'CS2203',
-                'title' => 'Operating Systems',
-                'staff_on_leave' => 'Mr. K. Obeyesekere',
-                'staff_code' => 'MKO',
-                'lecturer_name' => 'Dr. E. Pathirana',
-                'lecturer_code' => 'DEP',
-                'date' => '2026-09-30',
-                'time_from' => '14:00',
-                'time_to' => '16:00',
-                'credits' => 3,
-                'year' => 2,
-                'program' => 'CS',
-                'role' => 'Lab Assistant',
-                'hours' => 2,
-                'sessions' => ['Lectures', 'Practicals', 'Lab Sessions'],
-            ],
-            [
-                'id' => 2,
-                'code' => 'IS1103',
-                'title' => 'Spreadsheet Applications',
-                'staff_on_leave' => 'Ms. Y. Bandara',
-                'staff_code' => 'MYB',
-                'lecturer_name' => 'Dr. L. Obeyesekere',
-                'lecturer_code' => 'DLO',
-                'date' => '2026-10-01',
-                'time_from' => '09:00',
-                'time_to' => '12:00',
-                'credits' => 3,
-                'year' => 1,
-                'program' => 'IS',
-                'role' => 'Practical Support',
-                'hours' => 3,
-                'sessions' => ['Lectures', 'Practicals', 'Lab Sessions'],
-            ],
-        ];
+        $me      = $_SESSION['staff_code'];
+        $sem     = CourseWorkloadModel::semesterNumber();
+        $model   = new CourseWorkloadModel();
+        $courses = $model->forStaff($me, $sem);
+        $duties  = (new DutyModel())->forStaff($me, CourseWorkloadModel::semesterStart(),
+                                               max(CourseWorkloadModel::semesterEnd(), (new DutyModel())->lastDate() ?? ''));
 
         $evaluationHistory = [
             [
@@ -288,30 +190,26 @@ class WorkloadController extends Controller
             'css_file' => ['/css/directory.css', '/css/instructor/workload.css'],
             'active' => 'workload',
             'pageTitle' => 'My Workload',
-            'assignedCourses' => $assignedCourses,
-            'coverRequests' => $coverRequests,
+            'assignedCourses' => $courses,
+            'duties' => $duties,
             'evaluationHistory' => $evaluationHistory,
-            'overview' => $this->overview($_SESSION['staff_code'], $assignedCourses, $evaluationHistory),
-            'notificationCount' => (new NotificationModel())->unreadCount($_SESSION['staff_code']),
+            'overview' => $this->overview($me, $courses, $duties, $evaluationHistory),
+            'notificationCount' => (new NotificationModel())->unreadCount($me),
         ]);
     }
 
     /**
      * The Overview tab: this semester's workload statement.
-     *
-     *   semester  name, week number, weeks done / total
-     *   courses   per course: role, schedule, h/week, hours so far, hours
-     *             planned for the semester, latest rating
-     *   totals    weekly hours, hours taught so far, hours planned, hours
-     *             missed while on leave
+     *   semester  name, week number, weeks done / total, dates
+     *   load      their staffLoad() row: hours and count per type, total, tasks
+     *   courses   per course: role, sessions, per week, so far, semester, latest rating
+     *   soFar     work done every week, so far / for the semester
+     *   duties    how many this semester, how many still to come, their hours
      *   leave     own leave this semester (live)
-     *   covering  days covering for colleagues this semester (live)
-     *
-     * "Taught so far" is weekly hours x finished weeks, minus the sessions
-     * that fell on the member's own leave days — the same sum a
-     * course_staff + timetable_sessions + leave_days query would do.
+     *   covering  days covering for colleagues: leave days naming them as
+     *             cover, and duties they were swapped onto as cover (live)
      */
-    private function overview(string $me, array $courses, array $evaluations): array
+    private function overview(string $me, array $courses, array $duties, array $evaluations): array
     {
         $sem = WorkloadPrototypeData::currentSemester();
         $start = new \DateTimeImmutable($sem['start']);
@@ -328,15 +226,15 @@ class WorkloadController extends Controller
         }
         $info = WorkloadPrototypeData::weekInfo($todayIso);
         $inSemester = fn(string $iso) => $iso >= $sem['start'] && $iso <= $end->format('Y-m-d');
+        // '09:30' -> 9.5
+        $hourOf = fn(string $hhmm) => (int) substr($hhmm, 0, 2) + (int) substr($hhmm, 3, 2) / 60;
 
-        $hoursBetween = fn(string $from, string $to) =>
-            ((int)substr($to, 0, 2) * 60 + (int)substr($to, 3, 2) - (int)substr($from, 0, 2) * 60 - (int)substr($from, 3, 2)) / 60;
-
-        // Own leave this semester (live), and the hours of own sessions it
-        // took out — per course, so each course's "so far" is right.
+        // Own leave this semester (live), and the session hours it took out,
+        // per course row: a session on a past leave day (overlapping a part-
+        // day leave's hours) was missed.
         $leaveModel = new LeaveRequestModel();
         $leave = [];
-        $missedByCourse = [];
+        $missedSession = [];   // row index => session hours missed
         foreach ($leaveModel->forRequester($me) as $l) {
             $days = array_values(array_filter($l['days'], fn($d) => $inSemester($d['date'])));
             if (!$days) {
@@ -347,16 +245,17 @@ class WorkloadController extends Controller
                     continue;               // not missed yet
                 }
                 $weekday = strtolower((new \DateTimeImmutable($d['date']))->format('D'));
-                foreach ($courses as $c) {
-                    foreach ($c['slots'] ?? [] as $slot) {
-                        if ($slot['day'] !== $weekday) {
+                foreach ($courses as $i => $c) {
+                    foreach ($c['sessions'] as $s) {
+                        if ($s['day'] !== $weekday) {
                             continue;
                         }
-                        // A part-day leave only takes out the sessions it overlaps.
-                        if ($l['time_from'] && ($slot['to'] <= $l['time_from'] || $slot['from'] >= $l['time_to'])) {
-                            continue;
+                        $from = $s['start_hour'];
+                        $to   = $s['start_hour'] + $s['duration_hours'];
+                        if ($l['time_from'] && ($to <= $hourOf($l['time_from']) || $from >= $hourOf($l['time_to']))) {
+                            continue;       // a part-day leave that misses this session
                         }
-                        $missedByCourse[$c['code']] = ($missedByCourse[$c['code']] ?? 0) + $hoursBetween($slot['from'], $slot['to']);
+                        $missedSession[$i] = ($missedSession[$i] ?? 0) + $s['duration_hours'];
                     }
                 }
             }
@@ -365,14 +264,14 @@ class WorkloadController extends Controller
                 'from'     => $days[0]['date'],
                 'to'       => end($days)['date'],
                 'days'     => count($days),
-                'hours'    => $l['time_from'] ? $l['time_from'] . ' – ' . $l['time_to'] : 'Full day',
-                'covers'   => array_values(array_unique(array_column($days, 'cover_code'))),
+                'hours'    => $l['time_from'] ? substr($l['time_from'], 0, 5) . ' – ' . substr($l['time_to'], 0, 5) : 'Full day',
+                'covers'   => array_values(array_filter(array_unique(array_column($days, 'cover_code')))),
                 'upcoming' => end($days)['date'] >= $todayIso,
             ];
         }
         usort($leave, fn($a, $b) => strcmp($a['from'], $b['from']));
 
-        // Days covering for colleagues this semester (live).
+        // Covering for colleagues: leave days that name them as cover …
         $covering = [];
         foreach ($leaveModel->coveredBy($me) as $l) {
             foreach ($l['days'] as $d) {
@@ -383,79 +282,95 @@ class WorkloadController extends Controller
                     'date'     => $d['date'],
                     'for_code' => $l['requester_code'],
                     'for_name' => $l['requester_name'],
-                    'hours'    => $l['time_from'] ? $l['time_from'] . ' – ' . $l['time_to'] : 'Full day',
+                    'what'     => 'Named as cover on their leave',
+                    'hours'    => $l['time_from'] ? substr($l['time_from'], 0, 5) . ' – ' . substr($l['time_to'], 0, 5) : 'Full day',
                     'upcoming' => $d['date'] >= $todayIso,
                 ];
             }
         }
-        // Sample cover days so the table is not empty in the demo. Dated from
-        // the semester start so they stay inside it; drop this block once
-        // colleagues' leave in the database names this member as cover.
-        $sample = [
-            ['week' => 2, 'day' => 1, 'for_code' => 'MEM', 'for_name' => 'Ms. E. Mendis', 'hours' => 'Full day'],
-            ['week' => 4, 'day' => 3, 'for_code' => 'MAB', 'for_name' => 'Mr. A. Balasuriya',  'hours' => '09:00 – 12:00'],
-            ['week' => 7, 'day' => 0, 'for_code' => 'MEM', 'for_name' => 'Ms. E. Mendis', 'hours' => 'Full day'],
-            ['week' => 9, 'day' => 2, 'for_code' => 'MKO', 'for_name' => 'Mr. K. Obeyesekere',  'hours' => '13:00 – 16:00'],
-        ];
-        $taken = array_column($covering, 'date');
-        foreach ($sample as $x) {
-            $date = $start->modify('+' . (($x['week'] - 1) * 7 + $x['day']) . ' days')->format('Y-m-d');
-            if ($x['for_code'] === $me || in_array($date, $taken, true)) {
+        // … and duties they were swapped onto as cover ("covering MKO (Sick leave)").
+        foreach ($duties as $d) {
+            if ($d['my_how'] !== 'cover') {
                 continue;
             }
+            preg_match('/covering (\w+)/', $d['my_note'], $m);
             $covering[] = [
-                'date' => $date, 'for_code' => $x['for_code'], 'for_name' => $x['for_name'],
-                'hours' => $x['hours'], 'upcoming' => $date >= $todayIso,
+                'date'     => $d['date'],
+                'for_code' => $m[1] ?? '',
+                'for_name' => $m[1] ?? '',
+                'what'     => $d['duty'] . ' · ' . $d['course'],
+                'hours'    => sprintf('%02d:00 – %02d:00', $d['start_hour'], $d['start_hour'] + $d['duration_hours']),
+                'upcoming' => $d['date'] >= $todayIso,
             ];
         }
         usort($covering, fn($a, $b) => strcmp($a['date'], $b['date']));
 
-        // Per course.
+        // Per course row.
         $rows = [];
-        foreach ($courses as $c) {
-            $weekly = 0;
-            foreach ($c['slots'] ?? [] as $slot) {
-                $weekly += $hoursBetween($slot['from'], $slot['to']);
-            }
+        foreach ($courses as $i => $c) {
             $latest = null;
             foreach ($evaluations as $e) {           // newest first
                 if ($e['course_code'] === $c['code'] && $e['rating'] !== null) {
-                    $latest = ['rating' => (int)round($e['rating']), 'week' => $e['week']];
+                    $latest = ['rating' => (int) round($e['rating']), 'week' => $e['week']];
                     break;
                 }
             }
-            $missed = $missedByCourse[$c['code']] ?? 0;
+            // Missed session hours, in this course's own hours: a tutorial hour
+            // counts double (preparation), so missing it takes off 2.
+            $missed = 0.0;
+            if ($c['per_week'] !== null && $c['session_hours'] > 0) {
+                $missed = round(($missedSession[$i] ?? 0) * $c['per_week'] / $c['session_hours'], 1);
+            }
             $rows[] = [
                 'code'     => $c['code'],
                 'name'     => $c['name'],
                 'role'     => $c['role'],
-                'schedule' => $c['schedule'],
-                'weekly'   => $weekly,
-                'done'     => max(0, $weekly * $weeksDone - $missed),
+                'type'     => $c['type_label'],
+                'schedule' => self::schedule($c['sessions']),
+                'weekly'   => $c['per_week'],
+                'done'     => $c['per_week'] === null ? null : max(0, round($c['per_week'] * $weeksDone - $missed, 1)),
                 'missed'   => $missed,
-                'planned'  => $weekly * $sem['weeks'],
+                'planned'  => $c['hours'],
                 'latest'   => $latest,
             ];
         }
 
-        $sum = fn(string $k) => array_sum(array_column($rows, $k));
+        $weekly = array_filter($rows, fn($r) => $r['weekly'] !== null);
+        $load = null;
+        foreach (CourseWorkloadModel::staffLoad((new CourseWorkloadModel())->roster(),
+                                                (new CourseWorkloadModel())->courses(CourseWorkloadModel::semesterNumber()), []) as $l) {
+            if ($l['code'] === $me) {
+                $load = $l;
+            }
+        }
 
         return [
-            'semester'  => $sem['name'] . ' ' . $sem['year'],
-            'week'      => $info['number'] ?? null,
-            'weeks'     => $sem['weeks'],
-            'weeksDone' => $weeksDone,
-            'dates'     => $start->format('j M') . ' – ' . $end->format('j M Y'),
-            'courses'   => $rows,
-            'weekly'    => $sum('weekly'),
-            'done'      => $sum('done'),
-            'planned'   => $sum('planned'),
-            'missed'    => $sum('missed'),
-            'leave'     => $leave,
-            'leaveDays' => array_sum(array_column($leave, 'days')),
-            'covering'  => $covering,
-            'coverDone' => count(array_filter($covering, fn($c) => !$c['upcoming'])),
-            'coverNext' => count(array_filter($covering, fn($c) => $c['upcoming'])),
+            'semester'     => $sem['name'] . ' ' . $sem['year'],
+            'week'         => $info['number'] ?? null,
+            'weeks'        => $sem['weeks'],
+            'weeksDone'    => $weeksDone,
+            'dates'        => $start->format('j M') . ' – ' . $end->format('j M Y'),
+            // Their "Workload Allocation" row (null for someone not on the roster, e.g. a senior).
+            'load'         => $load,
+            'loadColumns'  => CourseWorkloadModel::LOAD_COLUMNS,
+            'courses'      => $rows,
+            'total'        => $load['hours'] ?? array_sum(array_column($rows, 'planned')),
+            'tasks'        => $load['courses'] ?? count($rows),
+            'soFar'        => array_sum(array_column($weekly, 'done')),
+            'soFarOf'      => array_sum(array_column($weekly, 'planned')),
+            'missed'       => array_sum(array_column($rows, 'missed')),
+            'duties'       => count($duties),
+            'dutiesNext'   => count(array_filter($duties, fn($d) => $d['date'] >= $todayIso)),
+            'dutyHours'    => array_sum(array_column($duties, 'duration_hours')),
+            'leave'        => $leave,
+            'leaveDays'    => array_sum(array_column($leave, 'days')),
+            'covering'     => $covering,
         ];
+    }
+
+    /** "Mon 8:00–9:00 · Thu 9:00–11:00" for a course's sessions, or "" for none. */
+    private static function schedule(array $sessions): string
+    {
+        return implode(' · ', array_map(fn($s) => ucfirst($s['day']) . ' ' . $s['start_hour'] . ':00–' . ($s['start_hour'] + $s['duration_hours']) . ':00', $sessions));
     }
 }

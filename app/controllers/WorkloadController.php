@@ -124,8 +124,8 @@ class WorkloadController extends Controller
             'canEdit' => $isCoordinator,
             // One payload per half, rendered client-side by
             // js/workload_matrix.js and js/scheduler.js. The views carry no
-            // data of their own, so swapping a fixture for a model is a change
-            // to this class alone.
+            // data of their own: everything they show comes from these
+            // payloads, which are built from the models.
             'matrixData' => [
                 'courses'     => $courses,
                 'staff'       => $roster,

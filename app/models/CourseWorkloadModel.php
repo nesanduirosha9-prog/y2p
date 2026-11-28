@@ -506,6 +506,111 @@ class CourseWorkloadModel
     }
 
     /**
+     * $staff's courses this semester, for their My Workload page: one row per
+     * course they instruct, and one per course they lecture as TAL/TI.
+     *   ['code' => 'CS1101', 'name' => '…', 'credits' => 3, 'year' => 1, 'program' => 'CS',
+     *    'lecturers' => [['code' => 'DSC', 'name' => '…']],
+     *    'other_instructors' => [['code' => 'MKA', 'name' => '…'], …],
+     *    'type' => 'practicals', 'type_label' => 'Practicals',
+     *    'role' => 'Lab Lead',          the allocation's note, else the type label,
+     *                                   or "TAL/TI lecturer (0.3)" for a TAL row
+     *    'is_tal' => false,
+     *    'hours' => 45.0,               this semester (hoursFor(), or talHours() for a TAL row)
+     *    'per_week' => 3.0,             hours / 15 for work done every week (Practicals,
+     *                                   Tutorials, TAL lectures); null for Marking / Coordination
+     *    'sessions' => [['day' => 'mon', 'start_hour' => 8, 'duration_hours' => 1, 'session_type' => 'lab'], …],
+     *                                   the sessions they attend (ATTENDS), [] for Marking / Coordination
+     *    'session_hours' => 3.0]        those sessions' hours a week
+     * The numbers are the same ones the Coordinator's By staff view adds up.
+     */
+    public function forStaff(string $staff, int $semester): array
+    {
+        $pdo     = Database::getConnection();
+        $courses = $this->courses($semester);
+        $names   = array_column($this->roster(), 'name', 'code');
+
+        // The courses this person is on, as instructor or as TAL.
+        $mine = array_values(array_filter($courses, fn($c) => in_array($staff, $c['instructors'], true) || $c['tal'] === $staff));
+        if ($mine === []) {
+            return [];
+        }
+
+        // Credits and every lecturer's name, for those courses (one query each).
+        $placeholders = [];
+        $params = [];
+        foreach ($mine as $i => $c) {
+            $placeholders[] = ':c' . $i;
+            $params['c' . $i] = $c['code'];
+        }
+        $in = implode(', ', $placeholders);
+        $stmt = $pdo->prepare("SELECT code, credits FROM courses WHERE code IN ($in)");
+        $stmt->execute($params);
+        $credits = array_column($stmt->fetchAll(PDO::FETCH_ASSOC), 'credits', 'code');
+
+        $stmt = $pdo->prepare(
+            "SELECT cs.course_code, s.code, s.name FROM course_staff cs JOIN staff s ON s.code = cs.staff_code
+             WHERE cs.assignment_role = 'lecturer' AND cs.course_code IN ($in) ORDER BY s.code"
+        );
+        $stmt->execute($params);
+        $lecturers = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $l) {
+            $lecturers[$l['course_code']][] = ['code' => $l['code'], 'name' => $l['name']];
+        }
+
+        // The sessions they attend, grouped by course.
+        $sessions = [];
+        foreach ($this->sessionsForInstructor($staff, $semester) as $s) {
+            $sessions[$s['course_code']][] = [
+                'day'            => $s['day_of_week'],
+                'start_hour'     => $s['start_hour'],
+                'duration_hours' => $s['duration_hours'],
+                'session_type'   => $s['session_type'],
+            ];
+        }
+
+        $weekly = fn(?string $type) => in_array($type, ['practicals', 'tutorials'], true);
+        $rows = [];
+        foreach ($mine as $c) {
+            $base = [
+                'code'              => $c['code'],
+                'name'              => $c['name'],
+                'credits'           => (int) ($credits[$c['code']] ?? 0),
+                'year'              => $c['year'],
+                'program'           => $c['program'],
+                'lecturers'         => $lecturers[$c['code']] ?? [],
+                'other_instructors' => array_map(fn($code) => ['code' => $code, 'name' => $names[$code] ?? $code],
+                                                 array_values(array_diff($c['instructors'], [$staff]))),
+                'type'              => $c['type'],
+                'type_label'        => self::typeLabel($c['type']),
+            ];
+
+            if (in_array($staff, $c['instructors'], true)) {
+                $mySessions = $sessions[$c['code']] ?? [];
+                $notes = (array) $c['notes'];
+                $rows[] = $base + [
+                    'role'          => $notes[$staff] ?? self::typeLabel($c['type']),
+                    'is_tal'        => false,
+                    'hours'         => $c['hours'],
+                    'per_week'      => $weekly($c['type']) ? round($c['hours'] / self::SEMESTER_WEEKS, 1) : null,
+                    'sessions'      => $mySessions,
+                    'session_hours' => (float) array_sum(array_column($mySessions, 'duration_hours')),
+                ];
+            }
+            if ($c['tal'] === $staff) {
+                $rows[] = $base + [
+                    'role'          => 'TAL/TI lecturer (' . $c['tal_share'] . ')',
+                    'is_tal'        => true,
+                    'hours'         => $c['tal_hours'],
+                    'per_week'      => round($c['tal_hours'] / self::SEMESTER_WEEKS, 1),
+                    'sessions'      => [],
+                    'session_hours' => 0.0,
+                ];
+            }
+        }
+        return $rows;
+    }
+
+    /**
      * Load per roster member: the "Workload Allocation" sheet's row, plus
      * this week's duties.
      *   ['code', 'name', 'active', 'paused',

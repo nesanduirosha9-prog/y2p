@@ -14,8 +14,8 @@
 -- cover, so the board can show "Use MEQ". The date was picked so that seed
 -- 009's leave_days unique keys are never hit: MKO never takes leave in 009,
 -- and MEQ only covers there on CURDATE() + 20, which is never this week's
--- Tuesday. MEQ is free on Tuesday 8-10: no busy slot, and they are only on
--- lecture/tutorial courses, which never make anyone busy (Who's free rule).
+-- Tuesday. MEQ is free on Tuesday 8-10: none of their courses has a session
+-- they attend then (Who's free rule: the sessions their course type attends).
 -- (Until 2026-11-27 the cover was MAT, but the matrix now puts MAT on
 -- CS2202, whose lab is Tuesday 8-9, so MAT could no longer cover.)
 --
