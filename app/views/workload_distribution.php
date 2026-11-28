@@ -4,17 +4,20 @@
 // Department In-Charge.
 //
 // Two jobs on one page, as tabs:
-//   Courses     the semester allocation, in three views that follow the
-//               department's workload spreadsheet: By course (type and
-//               instructors), Course hours (weekly hours, students, TAL) and
-//               By staff (hours and count per type). One row per course of the
-//               semester. Both positions; only the Coordinator edits.
-//   This week   dated duties needing cover            (spreadsheet Main sheet)
-//   Requests    the queue lecturers file into         (Request sheet)
+//   Allocations   the semester allocation, following the department's
+//                 workload spreadsheet, in two views: By course (type and
+//                 instructors) and By staff (hours and count per type). One
+//                 row per course of the semester.
+//   Course hours  the spreadsheet's "Course Workload" sheet: weekly hours,
+//                 students, TAL. Set up once a semester, so it is the last tab.
+//   (Both positions; only the Coordinator edits.)
+//   Duties      the lecturers' requests waiting for approval on top (Request
+//               sheet), then the board of UPCOMING duties, a week at a time
+//               (Main sheet); duties can be added by hand and cancelled
 //   Who's free  the availability every duty is checked against (Mon–Fri sheets)
 //   History     every allocation over time: duties and course changes
-// This week / Requests / Who's free used to be a separate Duty Scheduler page
-// and are Coordinator only. History is read-only, so the In-Charge has it too. Matrix = org chart for the term; duties = shift rota for
+// Duties / Who's free used to be a separate Duty Scheduler page and are
+// Coordinator only. History is read-only, so the In-Charge has it too. Matrix = org chart for the term; duties = shift rota for
 // the week.
 //
 // This view is a SHELL. Every row, pill and number is rendered by
@@ -37,18 +40,15 @@ $panel = fn(string ...$t) => in_array($tab, $t, true) ? '' : 'hidden';
 
     <?php if (count($tabs) > 1): ?>
     <nav class="sched-nav-tabs hub-tabs" id="hubTabs" role="tablist">
-        <button type="button" class="sched-nav-tab" data-tab="courses" role="tab">
+        <button type="button" class="sched-nav-tab" data-tab="allocations" role="tab">
             <i class="fa-solid fa-table-cells"></i>
-            <span>Courses</span>
+            <span>Allocations</span>
         </button>
         <?php if ($schedulerData): ?>
-        <button type="button" class="sched-nav-tab" data-tab="week" role="tab">
+        <button type="button" class="sched-nav-tab" data-tab="duties" role="tab">
             <i class="fa-solid fa-calendar-week"></i>
-            <span>This week</span>
-        </button>
-        <button type="button" class="sched-nav-tab" data-tab="requests" role="tab">
-            <i class="fa-solid fa-inbox"></i>
-            <span>Requests</span>
+            <span>Duties</span>
+            <span class="sched-tab-count" id="requestsTabCount" hidden></span>
         </button>
         <button type="button" class="sched-nav-tab" data-tab="free" role="tab">
             <i class="fa-solid fa-table-list"></i>
@@ -59,11 +59,19 @@ $panel = fn(string ...$t) => in_array($tab, $t, true) ? '' : 'hidden';
             <i class="fa-solid fa-clock-rotate-left"></i>
             <span>History</span>
         </button>
+        <!-- Last: set up once a semester (weekly hours, students, TAL), not used every day -->
+        <button type="button" class="sched-nav-tab" data-tab="hours" role="tab">
+            <i class="fa-solid fa-clock"></i>
+            <span>Course hours</span>
+        </button>
     </nav>
     <?php endif; ?>
 
-    <section data-hub-panel="courses" <?= $panel('courses') ?>>
-        <div class="<?= htmlspecialchars($viewClass) ?> wm-page" id="wmPage" data-can-edit="<?= $canEdit ? '1' : '0' ?>">
+    <!-- The matrix: two tabs, one script (workload_matrix.js) -->
+    <div class="<?= htmlspecialchars($viewClass) ?> wm-page" id="wmPage" data-can-edit="<?= $canEdit ? '1' : '0' ?>">
+
+        <!-- Allocations: who instructs which course this semester -->
+        <section data-hub-panel="allocations" <?= $panel('allocations') ?>>
 
             <!-- Toolbar: view switch, filters, search -->
             <div class="wm-toolbar">
@@ -71,9 +79,6 @@ $panel = fn(string ...$t) => in_array($tab, $t, true) ? '' : 'hidden';
                     <div class="seg wm-view-seg" id="wmViewSeg" role="group" aria-label="View mode">
                         <button type="button" class="seg-btn active" data-view="course">
                             <i class="fa-solid fa-book-open"></i> By course
-                        </button>
-                        <button type="button" class="seg-btn" data-view="hours">
-                            <i class="fa-solid fa-clock"></i> Course hours
                         </button>
                         <button type="button" class="seg-btn" data-view="staff">
                             <i class="fa-solid fa-user-group"></i> By staff
@@ -223,6 +228,61 @@ $panel = fn(string ...$t) => in_array($tab, $t, true) ? '' : 'hidden';
                 </div>
             </div>
 
+        </section>
+
+        <!-- Course hours: the "Course Workload" sheet. Set up once a semester. -->
+        <section data-hub-panel="hours" <?= $panel('hours') ?>>
+            <div class="wm-toolbar">
+                <div class="wm-toolbar-inner">
+                    <div class="search-box wm-search">
+                        <i class="fa-solid fa-magnifying-glass"></i>
+                        <input type="text" id="wmHoursSearch" placeholder="Search course, lecturer or TAL…" autocomplete="off">
+                    </div>
+                    <div class="wm-filter-group">
+                        <label class="wm-filter-label" for="wmHoursYear">Year</label>
+                        <select class="wm-select" id="wmHoursYear">
+                            <option value="all">All years</option>
+                            <option value="1">1st year</option>
+                            <option value="2">2nd year</option>
+                            <option value="3">3rd year</option>
+                            <option value="4">4th year</option>
+                        </select>
+                    </div>
+                    <div class="wm-filter-group">
+                        <label class="wm-filter-label" for="wmHoursProgram">Programme</label>
+                        <select class="wm-select" id="wmHoursProgram">
+                            <option value="all">All</option>
+                            <option value="CS">CS</option>
+                            <option value="IS">IS</option>
+                        </select>
+                    </div>
+                    <div class="wm-filter-group">
+                        <label class="wm-filter-label" for="wmHoursType">Type</label>
+                        <select class="wm-select" id="wmHoursType">
+                            <option value="all">All types</option>
+                            <?php foreach (CourseWorkloadModel::SUPPORT_TYPES as $key => $label): ?>
+                                <option value="<?= htmlspecialchars($key) ?>"><?= htmlspecialchars($label) ?></option>
+                            <?php endforeach; ?>
+                            <option value="none"><?= htmlspecialchars(CourseWorkloadModel::NOT_SET) ?></option>
+                        </select>
+                    </div>
+                    <button type="button" class="btn-ghost wm-clear" id="wmHoursClear" hidden>
+                        <i class="fa-solid fa-xmark"></i> Clear
+                    </button>
+                </div>
+            </div>
+
+            <div class="dir-card wm-matrix-card">
+                <div class="wm-table-head-note" id="wmHoursCount"></div>
+                <div class="dir-scroll">
+                    <table class="dir-table wm-table" id="wmHoursTable">
+                        <thead id="wmHoursThead"></thead>
+                        <tbody id="wmHoursTbody"></tbody>
+                    </table>
+                </div>
+                <p class="dir-empty" id="wmHoursEmpty" hidden>Nothing matches those filters.</p>
+            </div>
+
             <?php if ($canEdit): ?>
             <!-- Course hours editor (Coordinator only): the "Course Workload"
                  sheet's figures for one course. Opened from a row's pencil in
@@ -274,23 +334,67 @@ $panel = fn(string ...$t) => in_array($tab, $t, true) ? '' : 'hidden';
                 </div>
             </div>
             <?php endif; ?>
-        </div>
-    </section>
+        </section>
+    </div>
 
     <?php if ($schedulerData): ?>
     <div class="sched-page" id="schedPage">
 
-        <!-- This week: one row per duty, grouped by day -->
-        <section class="sched-view-panel" id="panelWeek" data-hub-panel="week" <?= $panel('week') ?>>
+        <!-- Duties: the requests waiting for approval, then the board -->
+        <section class="sched-view-panel" id="panelDuties" data-hub-panel="duties" <?= $panel('duties') ?>>
+
+            <!-- Requests from lecturers. Hidden when none is waiting. -->
+            <div class="dir-card sched-card sched-requests-card" id="requestsCard" hidden>
+                <div class="sched-panel-header">
+                    <div>
+                        <h3>Waiting for approval (<span id="requestsCount">0</span>)</h3>
+                        <p class="page-head-sub">Approving books the named staff for every week requested and allocates the open places. Rejecting tells the lecturer why.</p>
+                    </div>
+                    <div class="sched-batch-actions">
+                        <button type="button" class="btn-primary" id="batchApproveBtn" disabled>
+                            <i class="fa-solid fa-check"></i> <span>Approve selected (<span id="selectedCount">0</span>)</span>
+                        </button>
+                    </div>
+                </div>
+                <div class="dir-scroll">
+                    <table class="dir-table" id="requestsTable">
+                        <thead>
+                            <tr>
+                                <th style="width:42px;"><input type="checkbox" id="selectAllRequests" aria-label="Select all requests"></th>
+                                <th style="width:120px;">Requested by</th>
+                                <th style="min-width:220px;">Duty</th>
+                                <th style="width:150px;">When</th>
+                                <th style="width:170px;">Time</th>
+                                <th style="min-width:160px;">Staff</th>
+                                <th style="width:170px;">Can we fill it?</th>
+                                <th style="width:170px;text-align:right;"></th>
+                            </tr>
+                        </thead>
+                        <tbody id="requestsBody"></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- The board: upcoming duties only, one week at a time -->
             <div class="dir-card sched-card">
                 <div class="sched-panel-header">
                     <div>
-                        <h3 id="weekHeading">Duties this week</h3>
-                        <p class="page-head-sub">Auto-allocate swaps in leave covers and fills every gap with the least-loaded staff who are free. Use + to change anyone by hand.</p>
+                        <h3 id="weekHeading">Duties</h3>
+                        <p class="page-head-sub">Upcoming duties only: once a day has passed, its duties are in History. Auto-allocate swaps in leave covers and fills every gap with the least-loaded staff who are free.</p>
                     </div>
-                    <button type="button" class="btn-primary" id="autoAllocateBtn">
-                        Auto-allocate week
-                    </button>
+                    <div class="sched-board-actions">
+                        <div class="sched-week-nav" role="group" aria-label="Week">
+                            <button type="button" class="sched-week-btn" id="weekPrev" aria-label="Previous week"><i class="fa-solid fa-chevron-left"></i></button>
+                            <span class="sched-week-label" id="weekLabel">—</span>
+                            <button type="button" class="sched-week-btn" id="weekNext" aria-label="Next week"><i class="fa-solid fa-chevron-right"></i></button>
+                        </div>
+                        <button type="button" class="btn-outline" id="addDutyBtn">
+                            <i class="fa-solid fa-plus"></i> Add duty
+                        </button>
+                        <button type="button" class="btn-primary" id="autoAllocateBtn">
+                            Auto-allocate week
+                        </button>
+                    </div>
                 </div>
                 <div class="dir-scroll">
                     <table class="dir-table duty-table">
@@ -303,47 +407,13 @@ $panel = fn(string ...$t) => in_array($tab, $t, true) ? '' : 'hidden';
                                 <th style="width:110px;">Requested by</th>
                                 <th style="min-width:260px;">Assigned staff</th>
                                 <th style="width:80px;">Staff</th>
-                                <th style="width:140px;text-align:right;"></th>
+                                <th style="width:200px;text-align:right;"></th>
                             </tr>
                         </thead>
                         <tbody id="dutyGrid"></tbody>
                     </table>
                 </div>
-                <p class="dir-empty" id="dutyEmpty" hidden>Nothing scheduled this week yet. Approve a request to get started.</p>
-            </div>
-        </section>
-
-        <!-- Requests queue -->
-        <section class="sched-view-panel" id="panelRequests" data-hub-panel="requests" <?= $panel('requests') ?>>
-            <div class="dir-card sched-card">
-                <div class="sched-panel-header">
-                    <div>
-                        <h3>Requests from lecturers</h3>
-                        <p class="page-head-sub">Tick the ones to run. Approving books the named staff for every week requested and allocates the open places in one step.</p>
-                    </div>
-                    <div class="sched-batch-actions">
-                        <button type="button" class="btn-primary" id="batchApproveBtn" disabled>
-                            <i class="fa-solid fa-play"></i> Approve &amp; allocate (<span id="selectedCount">0</span>)
-                        </button>
-                    </div>
-                </div>
-                <div class="dir-scroll">
-                    <table class="dir-table" id="requestsTable">
-                        <thead>
-                            <tr>
-                                <th style="width:42px;"><input type="checkbox" id="selectAllRequests" aria-label="Select all requests"></th>
-                                <th style="width:150px;">Requested by</th>
-                                <th style="min-width:240px;">Duty</th>
-                                <th style="width:150px;">When</th>
-                                <th style="width:190px;">Time</th>
-                                <th style="min-width:170px;">Staff</th>
-                                <th style="width:190px;">Can we fill it?</th>
-                            </tr>
-                        </thead>
-                        <tbody id="requestsBody"></tbody>
-                    </table>
-                </div>
-                <p class="dir-empty" id="requestsEmpty" hidden>The queue is clear.</p>
+                <p class="dir-empty" id="dutyEmpty" hidden>No upcoming duties this week. Approve a request or add one by hand.</p>
             </div>
         </section>
 
@@ -440,6 +510,102 @@ $panel = fn(string ...$t) => in_array($tab, $t, true) ? '' : 'hidden';
                         Preview only — sending mail and creating the calendar event are backend work, not wired up yet.
                     </p>
                     <button type="button" class="btn-drawer-cancel" id="inviteModalDismiss">Close</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Add a duty by hand (no lecturer request behind it) -->
+        <div class="side-drawer-overlay" id="addDutyModal" hidden>
+            <div class="side-drawer" role="dialog" aria-modal="true" aria-labelledby="addDutyTitle">
+                <div class="side-drawer-header">
+                    <div>
+                        <h3 class="side-drawer-title" id="addDutyTitle">Add a duty</h3>
+                        <p class="side-drawer-subtitle">Saved with nobody on it; then Fill it or add people with +</p>
+                    </div>
+                    <button type="button" class="side-drawer-close" id="addDutyClose" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                <form class="side-drawer-body" id="addDutyForm" novalidate>
+                    <div class="form-row">
+                        <label for="addDutyCourse">Course</label>
+                        <select id="addDutyCourse" required></select>
+                        <p class="wm-hours-hint" id="addDutyFor"></p>
+                    </div>
+                    <div class="form-row">
+                        <label for="addDutyName">Title</label>
+                        <input type="text" id="addDutyName" maxlength="150" placeholder="e.g. Lab Test Invigilation" required>
+                    </div>
+                    <div class="form-row">
+                        <label for="addDutyDate">Date</label>
+                        <input type="date" id="addDutyDate" required>
+                        <p class="wm-hours-hint">A weekday from today on.</p>
+                    </div>
+                    <div class="sched-form-pair">
+                        <div class="form-row">
+                            <label for="addDutyStart">Starts</label>
+                            <select id="addDutyStart"></select>
+                        </div>
+                        <div class="form-row">
+                            <label for="addDutyLength">Hours</label>
+                            <select id="addDutyLength"></select>
+                        </div>
+                    </div>
+                    <p class="wm-hours-hint">Duties run between 8:00 and 17:00, never through the 12–1 lunch break.</p>
+                    <div class="sched-form-pair">
+                        <div class="form-row">
+                            <label for="addDutyHeadcount">People needed</label>
+                            <input type="number" id="addDutyHeadcount" min="1" max="20" step="1" value="2">
+                        </div>
+                        <div class="form-row">
+                            <label for="addDutyRoom">Room</label>
+                            <select id="addDutyRoom"></select>
+                        </div>
+                    </div>
+                    <p class="wm-hours-error" id="addDutyError" role="alert" hidden></p>
+                </form>
+                <div class="side-drawer-footer">
+                    <button type="button" class="btn-drawer-cancel" id="addDutyCancel">Cancel</button>
+                    <button type="submit" class="btn-drawer-submit" id="addDutySave" form="addDutyForm">Add duty</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Cancel an upcoming duty: the confirm step, with "this week / the remaining weeks" -->
+        <div class="side-drawer-overlay" id="cancelDutyModal" hidden>
+            <div class="side-drawer" role="dialog" aria-modal="true" aria-labelledby="cancelDutyTitle">
+                <div class="side-drawer-header">
+                    <div>
+                        <h3 class="side-drawer-title" id="cancelDutyTitle">Cancel this duty?</h3>
+                        <p class="side-drawer-subtitle">It is removed from the board and shows as "cancelled" in History</p>
+                    </div>
+                    <button type="button" class="side-drawer-close" id="cancelDutyClose" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                <div class="side-drawer-body" id="cancelDutyBody"></div>
+                <div class="side-drawer-footer">
+                    <button type="button" class="btn-drawer-cancel" id="cancelDutyKeep">Keep it</button>
+                    <button type="button" class="btn-drawer-submit sched-btn-danger" id="cancelDutyConfirm">Cancel duty</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Reject a request: the confirm step, with the reason the lecturer is told -->
+        <div class="side-drawer-overlay" id="rejectModal" hidden>
+            <div class="side-drawer" role="dialog" aria-modal="true" aria-labelledby="rejectTitle">
+                <div class="side-drawer-header">
+                    <div>
+                        <h3 class="side-drawer-title" id="rejectTitle">Reject this request?</h3>
+                        <p class="side-drawer-subtitle" id="rejectSub">—</p>
+                    </div>
+                    <button type="button" class="side-drawer-close" id="rejectClose" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                <form class="side-drawer-body" id="rejectForm" novalidate>
+                    <div class="form-row">
+                        <label for="rejectNote">Reason (the lecturer is told)</label>
+                        <textarea id="rejectNote" rows="3" maxlength="255" placeholder="e.g. No instructors are free that week"></textarea>
+                    </div>
+                </form>
+                <div class="side-drawer-footer">
+                    <button type="button" class="btn-drawer-cancel" id="rejectKeep">Keep it</button>
+                    <button type="submit" class="btn-drawer-submit sched-btn-danger" id="rejectConfirm" form="rejectForm">Reject request</button>
                 </div>
             </div>
         </div>

@@ -14,16 +14,20 @@ use PDO;
 // grid()          free slots per person per weekday. Everyone starts FREE in
 //                 every slot (decision D4), and these take slots away:
 //                   1. staff_busy_slots (043): hours the person marked busy
-//                   2. timetable_sessions (005): the Lab / Practical sessions
-//                      of every course whose TYPE is Practicals, for the
-//                      instructors on that course
-//                 Only Practicals instructors attend sessions. Tutorials do
-//                 not make anyone busy (several instructors share one
-//                 tutorial and nothing records who takes it; decided
-//                 2026-11-26), and Assignment Marking and Coordination are
-//                 done outside the timetable. The course's type and its
-//                 instructors come from CourseWorkloadModel::courses(), the
-//                 same rows the Courses tab shows.
+//                   2. timetable_sessions (005): for every course the
+//                      Coordinator put someone on, the sessions its TYPE
+//                      attends (CourseWorkloadModel::ATTENDS): Practicals ->
+//                      its lab/practical sessions, Tutorials -> its tutorial
+//                      sessions. Everyone on the course is busy then, even
+//                      if only one of them takes a given tutorial (decided
+//                      2026-11-28: what the Coordinator assigns makes you
+//                      busy). Assignment Marking and Coordination are done
+//                      outside the timetable, so they make nobody busy.
+//                 The same rule fills the instructor's own calendar
+//                 (CourseWorkloadModel::sessionsForInstructor()). The course's
+//                 type and its instructors come from
+//                 CourseWorkloadModel::courses(), the rows Workload shows.
+//                 Duties are shown on top of this by the page ("On duty").
 // leaveBetween()  approved leave, one entry per leave DAY, read from
 //                 leave_requests + leave_days (009). Kept in this Part 1 file
 //                 so LeaveRequestModel is not edited while Q10 (who owns
@@ -59,30 +63,35 @@ class AvailabilityModel
             $busy[$r['staff_code']][$r['day_of_week']][(int) $r['start_hour']] = true;
         }
 
-        // 2. Lab and practical sessions of the Practicals courses.
-        // First: course code => the people who instruct it, Practicals only.
-        $practicalStaff = [];
+        // 2. The sessions each course's type attends.
+        // First: course code => its instructors and the session types they
+        // attend (only courses whose type attends sessions at all).
+        $attending = [];
         foreach ($courses as $c) {
-            if ($c['type'] === 'practicals') {
-                $practicalStaff[$c['code']] = $c['instructors'];
+            $types = CourseWorkloadModel::ATTENDS[$c['type'] ?? ''] ?? null;
+            if ($types !== null) {
+                $attending[$c['code']] = ['staff' => $c['instructors'], 'types' => $types];
             }
         }
 
-        // Then every lab/practical session this semester. One row = one
-        // session, which can last several hours. A session of a course that
-        // is not in $practicalStaff makes nobody busy.
+        // Then every session this semester. One row = one session, which can
+        // last several hours. A session makes the course's instructors busy
+        // only if its session type is one the course's type attends.
         $stmt = $pdo->prepare(
-            "SELECT course_code, day_of_week, start_hour, duration_hours
+            "SELECT course_code, session_type, day_of_week, start_hour, duration_hours
              FROM timetable_sessions
-             WHERE session_type IN ('lab', 'practical')
-               AND semester = :sem"
+             WHERE semester = :sem"
         );
         $stmt->execute([':sem' => $semester]);
 
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            $course = $attending[$r['course_code']] ?? null;
+            if ($course === null || !in_array($r['session_type'], $course['types'], true)) {
+                continue;
+            }
             $start = (int) $r['start_hour'];
             $end   = $start + (int) $r['duration_hours'];
-            foreach ($practicalStaff[$r['course_code']] ?? [] as $code) {
+            foreach ($course['staff'] as $code) {
                 for ($hour = $start; $hour < $end; $hour++) {
                     $busy[$code][$r['day_of_week']][$hour] = true;
                 }

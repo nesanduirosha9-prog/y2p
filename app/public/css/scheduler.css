@@ -559,6 +559,103 @@
     margin: 0;
 }
 
+/* ---- The Duties tab: requests on top, the board below ---- */
+/* How many requests wait, on the tab itself */
+.sched-tab-count {
+    min-width: 18px;
+    height: 18px;
+    padding: 0 6px;
+    border-radius: 9px;
+    background: #f59e0b;
+    color: #fff;
+    font-size: 10.5px;
+    font-weight: 800;
+    line-height: 18px;
+    text-align: center;
+}
+.sched-tab-count[hidden] { display: none; }
+.sched-requests-card { margin-bottom: 18px; border-left: 3px solid #f59e0b; }
+.sched-requests-card[hidden] { display: none; }
+
+/* Request rows: who sent it (on behalf), its category, "more people for an existing duty" */
+.sched-req-sender { margin: 4px 0 0; font-size: 11px; color: #64748b; display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.sched-req-cat {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: #eef2ff;
+    color: #4338ca;
+    font-size: 10.5px;
+    font-weight: 700;
+}
+.sched-req-extra { margin: 3px 0 0; font-size: 11px; font-weight: 600; color: #0369a1; }
+
+/* Week picker + Add duty + Auto-allocate, on the board's header */
+.sched-board-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.sched-week-nav {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    background: #f8fafc;
+}
+.sched-week-btn {
+    width: 28px;
+    height: 28px;
+    border: none;
+    border-radius: 7px;
+    background: transparent;
+    color: #475569;
+    cursor: pointer;
+}
+.sched-week-btn:hover:not(:disabled) { background: #fff; color: #0f1c2e; }
+.sched-week-btn:disabled { color: #cbd5e1; cursor: default; }
+.sched-week-label {
+    min-width: 190px;
+    text-align: center;
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #0f1c2e;
+    font-variant-numeric: tabular-nums;
+}
+
+/* Small red-on-hover buttons: Cancel a duty, Reject a request */
+.sched-cancel-btn,
+.sched-reject-btn { color: #94a3b8; }
+.sched-cancel-btn { padding: 6px 9px; }
+.sched-cancel-btn:hover,
+.sched-reject-btn:hover { background: #fef2f2; color: #dc2626; }
+
+/* The red confirm button in the Cancel and Reject drawers */
+.btn-drawer-submit.sched-btn-danger { background: #dc2626; border-color: #dc2626; }
+.btn-drawer-submit.sched-btn-danger:hover { background: #b91c1c; border-color: #b91c1c; }
+
+/* Two fields side by side in the Add duty drawer */
+.sched-form-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+
+/* components.css styles the drawer's text/number/select inputs; the date
+   field of the Add duty form gets the same look. */
+#addDutyModal input[type="date"] {
+    width: 100%;
+    border: 1.5px solid #dde3ee;
+    border-radius: 10px;
+    padding: 10px 14px;
+    font-size: 0.88rem;
+    font-family: inherit;
+    color: #0f1c2e;
+    background: #fff;
+}
+#addDutyModal input[type="date"]:focus { outline: none; border-color: #00bc7d; box-shadow: 0 0 0 3px rgba(0, 188, 125, 0.14); }
+
+/* Cancel drawer body */
+.sched-cancel-line { margin: 0; font-size: 13.5px; color: #0f1c2e; }
+.sched-cancel-note { margin: 0; font-size: 12.5px; color: #64748b; line-height: 1.5; }
+.sched-cancel-scope { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 1px solid #e2e8f0; border-radius: 10px; background: #f8fafc; }
+.sched-cancel-scope label { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #334155; cursor: pointer; margin: 0; }
+
 /* ---- Responsive ---- */
 @media (max-width: 768px) {
     .sched-panel-header { flex-direction: column; align-items: flex-start; gap: 10px; }
@@ -571,4 +668,7 @@
     .alloc-result-when { margin-left: 0; width: 100%; }
     .alloc-why-reason { min-width: 0; display: block; }
     .sched-invite-foot { flex-direction: column-reverse; align-items: stretch; }
+    .sched-board-actions { width: 100%; }
+    .sched-week-nav { width: 100%; justify-content: space-between; }
+    .sched-form-pair { grid-template-columns: 1fr; }
 }

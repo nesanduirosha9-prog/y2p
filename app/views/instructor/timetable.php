@@ -156,5 +156,7 @@ $requestGroups = array_values($requestGroups); // reindex to a plain numeric arr
 <?php require_once \app\core\Application::$ROOT_DIR . '/views/components/request_detail_panel.php'; ?>
 <?php require_once \app\core\Application::$ROOT_DIR . '/views/components/staff_slot_info_modal.php'; ?>
 
+<!-- The Assign Staff panel's request form (Part 1: duty requests) -->
+<script src="/js/duty_request_panel.js"></script>
 <script src="/js/instructor/timetable.js"></script>
 <script src="/js/instructor/mini-calendar.js"></script>

@@ -49,6 +49,7 @@ use app\controllers\coordinator\StaffController;
 use app\controllers\coordinator\LeaveRequestsController;
 use app\controllers\coordinator\AllocationsController;
 use app\controllers\coordinator\DutiesController;
+use app\controllers\instructor\DutyRequestsController;
 
 use app\controllers\in_charge\AccountsController;
 
@@ -256,7 +257,7 @@ $router->get('/workload/distribution', function (Request $request, Response $res
 });
 // The Duty Scheduler is now a set of tabs on the Workload page.
 $router->get('/workload/scheduler', function (Request $request, Response $response) {
-    $response->redirect('/workload/distribution?tab=week');
+    $response->redirect('/workload/distribution?tab=duties');
 });
 // Workload matrix writes (Coordinator only, JSON). Each literal path below
 // differs from the {param} paths of the same method in segment count or in a
@@ -289,13 +290,39 @@ $router->post('/workload/staff/{code}/pause', function (Request $request, Respon
 $router->delete('/workload/staff/{code}/pause', function (Request $request, Response $response, array $params) {
     return (new AllocationsController())->unpause($request, $response, $params);
 });
-// Duty board writes (Coordinator only, JSON). The literal allocate-week path
-// has 3 segments and every {id} path has 4, so they can't shadow each other:
-//   POST /workload/duties/allocate-week (3)
-//   POST /workload/duties/{id}/fill|staff|cover|replace (4, literal last segment)
+// Duty board and request writes (Coordinator only, JSON). Literal paths and
+// {id} paths differ in segment count or in a literal last segment, so none
+// can shadow another:
+//   POST /workload/duties (2) · /workload/duties/allocate-week (3)
+//   POST /workload/duties/{id}/fill|staff|cover|replace|cancel (4, literal last segment)
 //   DELETE /workload/duties/{id}/staff/{code} (5)
+//   POST /workload/requests/approve (3) · /workload/requests/{id}/reject (4)
+$router->post('/workload/duties', function (Request $request, Response $response) {
+    return (new DutiesController())->add($request, $response);
+});
 $router->post('/workload/duties/allocate-week', function (Request $request, Response $response) {
     return (new DutiesController())->allocateWeek($request, $response);
+});
+$router->post('/workload/duties/{id}/cancel', function (Request $request, Response $response, array $params) {
+    return (new DutiesController())->cancel($request, $response, $params);
+});
+$router->post('/workload/requests/approve', function (Request $request, Response $response) {
+    return (new DutiesController())->approve($request, $response);
+});
+$router->post('/workload/requests/{id}/reject', function (Request $request, Response $response, array $params) {
+    return (new DutiesController())->reject($request, $response, $params);
+});
+// Duty requests from the Assign Staff panel (academic staff: a course's
+// lecturers and instructors). GET and DELETE never meet the POSTs above, and
+// /workload/requests (2) and /workload/requests/session (3) are exact paths.
+$router->get('/workload/requests/session', function (Request $request, Response $response) {
+    return (new DutyRequestsController())->session($request, $response);
+});
+$router->post('/workload/requests', function (Request $request, Response $response) {
+    return (new DutyRequestsController())->store($request, $response);
+});
+$router->delete('/workload/requests/{id}', function (Request $request, Response $response, array $params) {
+    return (new DutyRequestsController())->destroy($request, $response, $params);
 });
 $router->post('/workload/duties/{id}/fill', function (Request $request, Response $response, array $params) {
     return (new DutiesController())->fill($request, $response, $params);
@@ -463,7 +490,7 @@ $legacyRedirects = [
     '/instructor/workload'               => '/workload',
     '/coordinator/workload/distribution' => '/workload/distribution',
     '/in-charge/workload/distribution'   => '/workload/distribution',
-    '/coordinator/workload/scheduler'    => '/workload/distribution?tab=week',
+    '/coordinator/workload/scheduler'    => '/workload/distribution?tab=duties',
     '/instructor/evaluations'            => '/evaluations',
     '/coordinator/evaluations'           => '/evaluations',
     '/in-charge/evaluations'             => '/evaluations',

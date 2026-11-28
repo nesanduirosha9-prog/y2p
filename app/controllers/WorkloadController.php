@@ -8,6 +8,8 @@ use app\core\WorkloadPrototypeData;
 use app\models\AvailabilityModel;
 use app\models\CourseWorkloadModel;
 use app\models\DutyModel;
+use app\models\DutyRequestModel;
+use app\models\RoomModel;
 
 // WorkloadController: the department-wide workload screens.
 //
@@ -17,13 +19,18 @@ use app\models\DutyModel;
 // two flags and required the same components/workload_matrix.php.
 //
 // distribution() — GET /workload/distribution[?tab=…]. One page, two jobs:
-//   courses                 the semester allocation matrix. Coordinator and
-//                           In-Charge; the wording differs on purpose (the
-//                           Coordinator allocates, the In-Charge oversees) and
-//                           lives in self::COPY below.
-//   week / requests / free  the Duty Scheduler — one dated duty at a time.
-//                           Coordinator only. It used to be its own page at
-//                           /workload/scheduler, which now redirects here.
+//   allocations             the semester allocation matrix (By course / By
+//                           staff). Coordinator and In-Charge; the wording
+//                           differs on purpose (the Coordinator allocates, the
+//                           In-Charge oversees) and lives in self::COPY below.
+//   hours                   Course hours: weekly hours, students, TAL per
+//                           course. Set up once a semester, so the last tab.
+//                           (The old ?tab=courses opens "allocations".)
+//   duties / free           the Duty Scheduler, Coordinator only:
+//                           duties = the lecturers' pending requests on top,
+//                           the board of UPCOMING duties below (a week picker,
+//                           today onward); free = Who's free. (The old
+//                           ?tab=week and ?tab=requests open "duties".)
 //   history                 every allocation over time — duties (auto,
 //                           manual, cover, replacement) and course changes.
 //                           Both positions; read-only.
@@ -33,8 +40,8 @@ use app\models\DutyModel;
 // spreadsheet: a type per course and semester hours per person). The scheduler's people, free slots and leave come from
 // the database too (Phase 2: CourseWorkloadModel::roster(), AvailabilityModel,
 // DutyModel's time rules), and so do the duties (Phase 3: DutyModel::
-// between()). Still fixture: the Requests tab's requests (Phase 4) and
-// History's earlier weeks (Phase 5).
+// between()) and the lecturers' requests (Phase 4: DutyRequestModel::
+// pending()). Still fixture: History's earlier weeks (Phase 5).
 //
 // Note this is NOT instructor/WorkloadController, which is the personal
 // "My Workload" page at /workload — a different screen for a different reader.
@@ -80,11 +87,14 @@ class WorkloadController extends Controller
         // History is read-only oversight, so the In-Charge sees it too.
         // An unknown or forbidden ?tab= falls back to the matrix.
         $tabs = $isCoordinator
-            ? ['courses', 'week', 'requests', 'free', 'history']
-            : ['courses', 'history'];
-        $tab = $request->getQueryParams()['tab'] ?? 'courses';
+            ? ['allocations', 'duties', 'free', 'history', 'hours']
+            : ['allocations', 'history', 'hours'];
+        $tab = $request->getQueryParams()['tab'] ?? 'allocations';
+        // Renamed or merged tabs: old links still open the right one.
+        $renamed = ['courses' => 'allocations', 'week' => 'duties', 'requests' => 'duties'];
+        $tab = $renamed[$tab] ?? $tab;
         if (!in_array($tab, $tabs, true)) {
-            $tab = 'courses';
+            $tab = 'allocations';
         }
 
         // The matrix, from the database: every course of the semester with its
@@ -168,24 +178,32 @@ class WorkloadController extends Controller
     // loaded, passed in so each is queried once per page.
     private function schedulerData(array $roster, array $courses, array $weekDuties): array
     {
-        $week = WorkloadPrototypeData::week();
+        $week     = WorkloadPrototypeData::week();
+        $requests = (new DutyRequestModel())->pending();
+        $duties   = new DutyModel();
 
-        // Leave is needed from this Monday to the end of the semester: the
-        // Requests tab checks weekly requests that run weeks ahead. The last
-        // teaching day is the Friday of the final week: start + weeks*7 - 3.
+        // How far ahead the board and its checks look: to the end of the
+        // semester (the Friday of the final week: start + weeks*7 - 3), or
+        // further if a duty or a pending request runs later than that.
         $sem    = WorkloadPrototypeData::currentSemester();
         $semEnd = (new \DateTimeImmutable($sem['start']))
             ->modify('+' . ($sem['weeks'] * 7 - 3) . ' days')
             ->format('Y-m-d');
-        // max(): if today is past the semester, still cover this week.
-        $until = max($semEnd, $week['to']);
+        $until = max($semEnd, $week['to'], $duties->lastDate() ?? $week['to']);
+        foreach ($requests as $r) {
+            $until = max($until, end($r['dates']) ?: $until);   // the request's last ticked date
+        }
 
         return [
             'week'         => $week,
-            'requests'     => WorkloadPrototypeData::requests(),   // Phase 4
-            // This week AND later weeks: the board shows this week only, but
-            // later duties still block those dates in the Requests preview.
-            'duties'       => (new DutyModel())->between($week['from'], $until),
+            // The weeks the board's picker steps through: this one, then each
+            // later week up to $until.
+            'weeks'        => $this->weeksFrom($week['from'], $until),
+            'requests'     => $requests,
+            // From this Monday on: the board shows today onward, but the
+            // earlier days of this week still count for "fewest duties this
+            // week", and later duties block those dates in the request checks.
+            'duties'       => $duties->between($week['from'], $until),
             'staff'        => $roster,
             // Semester course hours plus this week's duty count. The
             // allocator's tie-break uses only `hours` ("fewest course hours");
@@ -196,8 +214,43 @@ class WorkloadController extends Controller
             'slots'        => DutyModel::SLOTS,
             'slotHours'    => DutyModel::SLOT_HOURS,
             'weekdays'     => DutyModel::WEEKDAYS,
-            // Duties dated before this are past: read-only on the board.
+            // Request categories ('practical' => 'Practical support', …).
+            'categories'   => DutyRequestModel::CATEGORIES,
+            // For "+ Add duty": the courses (with the lecturer the duty is
+            // for) and the rooms.
+            'courses'      => array_map(fn($c) => [
+                'code'          => $c['code'],
+                'name'          => $c['name'],
+                'lecturer'      => $c['lecturer'],
+                'lecturer_name' => $c['lecturer_name'],
+            ], $courses),
+            'rooms'        => array_map(fn($r) => ['code' => $r['code'], 'type' => $r['type'], 'capacity' => (int) $r['capacity']],
+                                        (new RoomModel())->all()),
+            // Duties dated before this are past: not on the board any more.
             'today'        => date('Y-m-d'),
         ];
+    }
+
+    /**
+     * The Monday-to-Friday weeks from $monday to the week $until falls in:
+     *   [['from' => '2026-11-23', 'to' => '2026-11-27', 'number' => 14, 'label' => '23 Nov – 27 Nov 2026'], …]
+     * number is the teaching week (null outside the semester).
+     */
+    private function weeksFrom(string $monday, string $until): array
+    {
+        $weeks = [];
+        $day = new \DateTimeImmutable($monday);
+        while ($day->format('Y-m-d') <= $until) {
+            $friday  = $day->modify('+4 days');
+            $info    = WorkloadPrototypeData::weekInfo($day->format('Y-m-d'));
+            $weeks[] = [
+                'from'   => $day->format('Y-m-d'),
+                'to'     => $friday->format('Y-m-d'),
+                'number' => $info['number'] ?? null,
+                'label'  => $day->format('j M') . ' – ' . $friday->format('j M Y'),
+            ];
+            $day = $day->modify('+7 days');
+        }
+        return $weeks;
     }
 }

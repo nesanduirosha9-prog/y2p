@@ -1,5 +1,18 @@
 // scheduler.js — the duty tabs of the Workload page (/workload/distribution:
-// This week, Requests, Who's free).
+// Duties, Who's free).
+//
+// The Duties tab is two parts:
+//   - "Waiting for approval": the lecturers' pending requests, each with a
+//     "Can we fill it?" preview, Approve and Reject (hidden when none wait);
+//   - the board: UPCOMING duties only (today onward), one week at a time
+//     with a week picker. A duty whose day has passed is no longer shown:
+//     it is in History. Duties can be added by hand (+ Add duty) and
+//     cancelled; a cancelled duty leaves the board and shows as "cancelled"
+//     in History.
+// Anything that takes someone off, cancels, rejects or changes many duties
+// at once asks "Are you sure?" first (ttConfirm(), or a confirm drawer when
+// it needs more input: Cancel asks "this week or the remaining weeks",
+// Reject asks for the reason).
 //
 // Renders from the #schedData payload that WorkloadController::distribution()
 // emits, and runs the allocation rules against it in the browser. Which tab is
@@ -36,9 +49,10 @@
 // board's warnings, the picker's reasons and the Requests tab's "Can we fill
 // it?" verdict, and agree with the server by design.
 //
-// Duties dated before today are read-only (the server refuses them too).
-// Approving requests is not saved yet (Phase 4), so Approve is disabled.
-// No mail is sent from the invite preview — the modal says so out loud.
+// Duties dated before today are not on the board (the server refuses to
+// change them too). The server tells the people affected by every saved
+// change (WorkloadNotifier). No mail is sent from the invite preview — the
+// modal says so out loud.
 // ─────────────────────────────────────────────────────────────────────────────
 (function () {
     const dataEl = document.getElementById('schedData');
@@ -64,7 +78,8 @@
     let duties = DATA.duties.map(freshDuty);
     const removed = [];                             // { duty, code, note }
     let requests = DATA.requests.map(r => Object.assign({}, r));
-    let view = 'week';
+    let view = 'duties';
+    let weekIndex = 0;                              // which of DATA.weeks the board shows
     let availDay = 'mon';
     let availStaff = null;                          // Who's free: one person's week, or everyone
     const selected = new Set();
@@ -80,9 +95,14 @@
         });
     }
 
-    /** Duties dated before today are history: shown, but not changeable. */
+    /** Duties dated before today are history: not on the board any more. */
     function isPast(d) {
         return d.date < DATA.today;
+    }
+
+    /** The week the board shows: {from, to, number, label}. */
+    function shownWeek() {
+        return DATA.weeks[weekIndex] || DATA.week;
     }
 
     // ------------------------------------------------------------ server calls
@@ -137,10 +157,15 @@
             const i = duties.findIndex(d => d.id === nd.id);
             if (i >= 0) duties[i] = freshDuty(nd); else duties.push(freshDuty(nd));
         });
+        // Cancelled duties are gone from the database: drop them here too,
+        // and keep what they were (data.snapshots) so History can show them.
+        const gone = {};
+        (data.snapshots || []).forEach(d => { gone[d.id] = freshDuty(d); });
         (data.removed || []).forEach(r => {
-            const duty = duties.find(d => d.id === r.duty_id);
-            if (duty) removed.push({ duty, code: r.code, note: r.note });
+            const duty = duties.find(d => d.id === r.duty_id) || gone[r.duty_id];
+            if (duty) removed.push({ duty, code: r.code, note: r.note, how: r.how || 'removed' });
         });
+        if (data.cancelled) duties = duties.filter(d => !data.cancelled.includes(d.id));
         return (data.results || [])
             .map(r => ({ duty: duties.find(d => d.id === r.duty_id), result: r }))
             .filter(x => x.duty);
@@ -197,7 +222,13 @@
     }
 
     /** Every date a request runs on: its first date, then weekly for `weeks` weeks. */
+    /**
+     * Every date a request runs on: the dates its sender ticked (r.dates).
+     * (A request without that list falls back to "first date, weekly for
+     * `weeks` weeks".)
+     */
     function occurrences(r) {
+        if (r.dates && r.dates.length) return r.dates.slice();
         return Array.from({ length: Math.max(1, r.weeks || 1) }, (_, k) => addWeeks(r.date, k));
     }
 
@@ -296,7 +327,7 @@
         const base = d => ({
             kind: 'duty',
             date: d.date,
-            week: DATA.week.from,
+            week: weekOf(d.date),
             course: d.course,
             course_name: d.course_name || '',
             lecturer: d.requester,
@@ -309,7 +340,7 @@
             const v = d.via[code] || { how: 'auto', note: '' };
             rows.push(Object.assign(base(d), { staff: code, how: v.how, note: v.note }));
         }));
-        removed.forEach(r => rows.push(Object.assign(base(r.duty), { staff: r.code, how: 'removed', note: r.note })));
+        removed.forEach(r => rows.push(Object.assign(base(r.duty), { staff: r.code, how: r.how || 'removed', note: r.note })));
         return rows;
     }
 
@@ -389,17 +420,26 @@
     }
 
     // --------------------------------------------------------------- rendering
+    /** The board's heading and week picker: "Week 14 · 23 Nov – 27 Nov 2026". */
     function renderHeader() {
-        el('weekHeading').textContent = 'Duties this week (' + DATA.week.label + ')';
+        const w = shownWeek();
+        el('weekHeading').textContent = weekIndex === 0 ? 'Duties this week' : 'Upcoming duties';
+        el('weekLabel').textContent = (w.number ? 'Week ' + w.number + ' · ' : '') + w.label;
+        el('weekPrev').disabled = weekIndex === 0;
+        el('weekNext').disabled = weekIndex >= DATA.weeks.length - 1;
     }
 
-    /** This week: one row per duty, grouped under a heading per day. */
-    /** This week: one table row per duty, in date and time order. */
+    /**
+     * The board: the shown week's duties from today on, one table row each,
+     * in date and time order. Earlier days are not shown (they are in
+     * History); other weeks are a click on the week picker away.
+     */
     function renderWeek() {
-        // Later weeks of an approved request stay in `duties` (they still
-        // block those dates) but belong on the board of their own week.
-        const list = duties.filter(inThisWeek).sort((a, b) => a.date.localeCompare(b.date) ||
-            (SLOT_HOURS[a.slots[0]] || 0) - (SLOT_HOURS[b.slots[0]] || 0));
+        const w = shownWeek();
+        const list = duties
+            .filter(d => !isPast(d) && d.date >= w.from && d.date <= w.to)
+            .sort((a, b) => a.date.localeCompare(b.date) ||
+                (SLOT_HOURS[a.slots[0]] || 0) - (SLOT_HOURS[b.slots[0]] || 0));
 
         el('dutyGrid').innerHTML = list.map(dutyRow).join('');
         el('dutyEmpty').hidden = list.length > 0;
@@ -423,10 +463,9 @@
             // Plain chip; the problem is spelled out on its own line below.
             return codeBadge(code, 'staff', { title: (s ? s.name : code) + named + (why ? ' — ' + why : '') });
         }).join('');
-        const where = [d.room, d.weeks > 1 ? 'week ' + d.week_no + ' of ' + d.weeks : ''].filter(Boolean).join(' · ');
+        const where = [d.room, d.weeks > 1 ? 'date ' + d.week_no + ' of ' + d.weeks : ''].filter(Boolean).join(' · ');
 
-        // A past duty is read-only: its problems are still listed, but
-        // without the buttons that would change it.
+        // The board shows no past duties; this stays as a safety net.
         const past = isPast(d);
 
         const issues = st.clashes.map(code => {
@@ -471,12 +510,12 @@
                 </td>
                 <td>${status}</td>
                 <td style="text-align:right;white-space:nowrap;">
-                    ${past ? '<span class="pill pill-muted" title="This duty is in the past and can no longer be changed">Past</span>' : ''}
                     ${!past && ok < d.headcount && !st.clashes.length
                         ? `<button type="button" class="btn-secondary-sm" data-fill="${esc(d.id)}">Fill</button>`
                         : ''}
                     <button type="button" class="btn-secondary-sm" data-invite="${esc(d.id)}" title="Preview the invite"
                             ${d.assigned.length ? '' : 'disabled'}>Invite</button>
+                    ${past ? '' : `<button type="button" class="btn-ghost sched-cancel-btn" data-cancel="${esc(d.id)}" title="Cancel this duty" aria-label="Cancel this duty"><i class="fa-solid fa-ban"></i></button>`}
                 </td>
             </tr>`;
     }
@@ -514,9 +553,9 @@
             const verdict = fatal
                 ? `<span class="pill pill-danger" title="${esc(fatal.fatal)}">Weekend</span>`
                 : !short.length
-                    ? `<span class="pill pill-active">${n > 1 ? 'Fills all ' + n + ' weeks' : 'Fills all ' + r.headcount}</span>`
+                    ? `<span class="pill pill-active">${n > 1 ? 'Fills all ' + n + ' dates' : 'Fills all ' + r.headcount}</span>`
                     : n > 1
-                        ? `<span class="pill pill-warn" title="${esc(short.map(w => prettyDate(w.date) + ': ' + w.filled + ' of ' + r.headcount).join(', '))}">${short.length} of ${n} weeks short</span>`
+                        ? `<span class="pill pill-warn" title="${esc(short.map(w => prettyDate(w.date) + ': ' + w.filled + ' of ' + r.headcount).join(', '))}">${short.length} of ${n} dates short</span>`
                         : `<span class="pill pill-warn" title="Only ${short[0].filled} of ${r.headcount} staff are free">Only ${short[0].filled} of ${r.headcount}</span>`;
 
             // One line per named person and reason, with the weeks it applies to.
@@ -526,28 +565,34 @@
             }));
             const issues = Object.entries(byPerson).map(([key, dates]) => {
                 const [code, why] = key.split('|');
-                const when = n === 1 ? '' : dates.length === n ? ' (every week)' : ' (' + dates.map(prettyDate).join(', ') + ')';
+                const when = n === 1 ? '' : dates.length === n ? ' (every date)' : ' (' + dates.map(prettyDate).join(', ') + ')';
                 return `<p class="sched-req-issue">${esc(code)}: ${esc(why)}${esc(when)}</p>`;
             }).join('');
 
-            const last = weeks[n - 1].date;
+            // Sent by an instructor on behalf of the lecturer in charge?
+            const onBehalf = r.sent_by && r.sent_by !== r.requester;
+            const category = (DATA.categories || {})[r.category] || '';
+            // The course already has instructors for this session: this asks
+            // for MORE people for a duty that already exists.
+            const extra = r.on_course > 0;
 
             return `
                 <tr data-request="${esc(r.id)}">
                     <td><input type="checkbox" class="request-cb" data-id="${esc(r.id)}" ${selected.has(r.id) ? 'checked' : ''}></td>
                     <td>
                         ${codeBadge(r.requester, 'lecturer', { title: r.requester_name })}
+                        ${onBehalf ? `<p class="sched-req-sender">sent by ${codeBadge(r.sent_by, 'staff', { title: r.sent_by_name })}</p>` : ''}
                     </td>
                     <td>
                         ${codeBadge(r.course, 'course', { title: r.course_name })}
+                        ${category ? `<span class="sched-req-cat">${esc(category)}</span>` : ''}
                         <p class="page-head-sub" style="margin:2px 0 0;">${esc(r.duty)}${r.room ? ` · <span style="white-space:nowrap;">${esc(r.room)}</span>` : ''}</p>
+                        ${extra ? `<p class="sched-req-extra" title="The Coordinator has already put ${r.on_course} instructor(s) on ${esc(r.course)}">More people for an existing duty</p>` : ''}
                         ${r.note ? `<p class="sched-req-note">${esc(r.note)}</p>` : ''}
                     </td>
                     <td>
-                        <strong>${esc(dayName(r.date))}</strong>
-                        <p class="page-head-sub" style="margin:0;">${n > 1
-                            ? `<span style="white-space:nowrap;">${esc(prettyDate(r.date))} – ${esc(prettyDate(last))}</span> · <span style="white-space:nowrap;">${n} weeks</span>`
-                            : esc(prettyDate(r.date))}</p>
+                        <strong>${esc(dayName(r.date))}${n > 1 ? 's' : ''}</strong>
+                        <p class="page-head-sub" style="margin:0;">${weeks.map(w => `<span style="white-space:nowrap;">${esc(prettyDate(w.date))}</span>`).join(', ')}${n > 1 ? ` · <span style="white-space:nowrap;">${n} dates</span>` : ''}</p>
                     </td>
                     <td>
                         <div class="duty-item-slots">
@@ -565,15 +610,21 @@
                         ${issues}
                     </td>
                     <td>${verdict}</td>
+                    <td style="text-align:right;white-space:nowrap;">
+                        <button type="button" class="btn-secondary-sm" data-approve="${esc(r.id)}">Approve</button>
+                        <button type="button" class="btn-ghost sched-reject-btn" data-reject="${esc(r.id)}">Reject</button>
+                    </td>
                 </tr>`;
         }).join('');
 
-        el('requestsEmpty').hidden = requests.length > 0;
+        // The card only shows while something is waiting; the tab shows how many.
+        el('requestsCard').hidden = requests.length === 0;
+        el('requestsCount').textContent = requests.length;
+        el('requestsTabCount').hidden = requests.length === 0;
+        el('requestsTabCount').textContent = requests.length;
+
         el('selectedCount').textContent = selected.size;
-        // Approving is not saved to the server yet, so it stays off. The
-        // verdicts above still show whether each request could be staffed.
-        el('batchApproveBtn').disabled = true;
-        el('batchApproveBtn').title = "Approving requests isn't available yet.";
+        el('batchApproveBtn').disabled = selected.size === 0;
         const all = el('selectAllRequests');
         all.checked = requests.length > 0 && selected.size === requests.length;
     }
@@ -683,8 +734,9 @@
     function render() {
         document.dispatchEvent(new CustomEvent('sched:changed', { detail: { rows: historyRows() } }));
         renderHeader();
-        if (view === 'week') renderWeek();
-        else if (view === 'requests') renderRequests();
+        // The tab's count is always kept current, whichever tab is open.
+        renderRequests();
+        if (view === 'duties') renderWeek();
         else renderAvailability();
     }
 
@@ -758,7 +810,7 @@
             const already = duty.assigned.includes(code);
             const reasons = reasonsAgainst(code, duty);
 
-            return { code, name: s.name, already, reasons, duties: dutyCount(code) };
+            return { code, name: s.name, already, reasons, duties: dutyCount(code, duty.date) };
         }).sort((a, b) => a.reasons.length - b.reasons.length || a.duties - b.duties || a.code.localeCompare(b.code));
 
         el('swapModalBody').innerHTML = `
@@ -769,7 +821,7 @@
                     ${codeBadge(r.code, 'staff')}
                     <div class="swap-id">
                         <span class="swap-name">${esc(r.name)}</span>
-                        <span class="swap-meta">${r.duties} dut${r.duties === 1 ? 'y' : 'ies'} this week
+                        <span class="swap-meta">${r.duties} dut${r.duties === 1 ? 'y' : 'ies'} that week
                             ${r.reasons.length ? '· <b>' + esc(r.reasons.join(' · ')) + '</b>' : '· free'}</span>
                     </div>
                     ${r.already
@@ -815,22 +867,221 @@
         openModal('inviteModal');
     }
 
+    // ------------------------------------------------------- "are you sure?"
+    /**
+     * Asks first, then runs `then` only on "yes". ttConfirm() is the app's
+     * one confirm dialog (js/confirm.js); danger paints the button red.
+     */
+    function confirmThen(title, message, confirmText, danger, then) {
+        ttConfirm(message, { title: title, confirmText: confirmText, danger: danger })
+            .then(ok => { if (ok) then(); });
+    }
+
+    /** "Data Structures Lab Test · CS2201 · Tue 1 Dec, 10:00 AM – 12:00 PM" */
+    function dutyLine(d) {
+        return d.duty + ' · ' + d.course + ' · ' + dayName(d.date).slice(0, 3) + ' ' + prettyDate(d.date) + ', ' + slotRange(d.slots);
+    }
+
+    // ------------------------------------------------------ approve / reject
+    /**
+     * Approves the requests with these ids, after a confirm: the server
+     * creates their duties (one per week), puts the named staff on, fills the
+     * open places, and tells the lecturer and everyone allocated.
+     */
+    function approve(ids) {
+        const list = requests.filter(r => ids.includes(r.id));
+        if (!list.length) return;
+        const sessions = list.reduce((n, r) => n + Math.max(1, r.weeks || 1), 0);
+        const title = list.length === 1 ? 'Approve this request?' : 'Approve ' + list.length + ' requests?';
+        const message = list.map(r => r.duty + ' (' + r.course + ')').join(', ') +
+            '\n\nThis creates ' + sessions + ' dut' + (sessions === 1 ? 'y' : 'ies') +
+            ', puts the named staff on them and allocates the open places. The lecturer and everyone allocated are told.';
+
+        confirmThen(title, message, 'Approve', false, () => {
+            if (pending.has('approve')) return;
+            pending.add('approve');
+            sendJson('POST', '/workload/requests/approve', { ids: list.map(r => r.id) })
+                .then(data => {
+                    const results = applyServer(data);
+                    const done = data.approved || [];
+                    requests = requests.filter(r => !done.includes(r.id));
+                    done.forEach(id => selected.delete(id));
+                    render();
+                    const n = done.length;
+                    showAllocationResult('Approved ' + n + ' request' + (n === 1 ? '' : 's') +
+                        (results.length > n ? ' — ' + results.length + ' duties' : ''), results);
+                    (data.skipped || []).forEach(msg => ttToast.warning(msg));
+                })
+                .catch(err => ttToast.error(err.message))
+                .finally(() => pending.delete('approve'));
+        });
+    }
+
+    // The request the Reject drawer is open for.
+    let rejecting = null;
+
+    function openReject(id) {
+        rejecting = requests.find(r => r.id === id) || null;
+        if (!rejecting) return;
+        el('rejectSub').textContent = rejecting.duty + ' · ' + rejecting.course + ' · from ' + rejecting.requester;
+        el('rejectNote').value = '';
+        openModal('rejectModal');
+    }
+
+    function sendReject() {
+        if (!rejecting || pending.has('reject')) return;
+        const r = rejecting;
+        pending.add('reject');
+        sendJson('POST', '/workload/requests/' + encodeURIComponent(r.id) + '/reject', { note: el('rejectNote').value.trim() })
+            .then(() => {
+                requests = requests.filter(x => x.id !== r.id);
+                selected.delete(r.id);
+                closeModal('rejectModal');
+                rejecting = null;
+                render();
+                ttToast.success('Rejected — ' + r.requester + ' has been told.');
+            })
+            .catch(err => ttToast.error(err.message))
+            .finally(() => pending.delete('reject'));
+    }
+
+    // ---------------------------------------------------------- cancel duty
+    // The duty the Cancel drawer is open for.
+    let cancelling = null;
+
+    /**
+     * The confirm step for cancelling: what the duty is, who will be told,
+     * and, for a weekly duty, "only this week" or "this and the remaining
+     * weeks".
+     */
+    function openCancel(id) {
+        const d = duties.find(x => x.id === id);
+        if (!d) return;
+        cancelling = d;
+        const later = d.series ? duties.filter(x => x.series === d.series && x.date >= d.date) : [d];
+        const told = d.assigned.length
+            ? 'On it now, and told it is cancelled: <strong>' + esc(d.assigned.join(', ')) + '</strong>.'
+            : 'Nobody is on it yet.';
+
+        el('cancelDutyBody').innerHTML = `
+            <p class="sched-cancel-line"><strong>${esc(dutyLine(d))}</strong></p>
+            <p class="sched-cancel-note">${told} ${esc(d.requester)} (who asked for it) is told too.</p>
+            ${later.length > 1 ? `
+                <div class="sched-cancel-scope" role="radiogroup" aria-label="Which weeks">
+                    <label><input type="radio" name="cancelScope" value="one" checked> Only this week (${esc(prettyDate(d.date))})</label>
+                    <label><input type="radio" name="cancelScope" value="series"> This and the remaining ${later.length - 1} week${later.length === 2 ? '' : 's'} (until ${esc(prettyDate(later[later.length - 1].date))})</label>
+                </div>` : ''}`;
+        openModal('cancelDutyModal');
+    }
+
+    function sendCancel() {
+        if (!cancelling) return;
+        const d = cancelling;
+        const picked = el('cancelDutyBody').querySelector('input[name="cancelScope"]:checked');
+        const scope = picked ? picked.value : 'one';
+        act('cancel|' + d.id, 'POST', dutyUrl(d.id, '/cancel'), { scope: scope }, data => {
+            closeModal('cancelDutyModal');
+            cancelling = null;
+            const n = (data.cancelled || []).length;
+            ttToast.success(n > 1 ? n + ' duties cancelled.' : 'Duty cancelled.');
+        });
+    }
+
+    // ------------------------------------------------------------- add duty
+    /** The first weekday on or after `iso`. */
+    function firstWeekday(iso) {
+        let day = iso;
+        while (!weekdayKey(day)) {
+            const d = new Date(day + 'T00:00:00');
+            d.setDate(d.getDate() + 1);
+            day = toIso(d);
+        }
+        return day;
+    }
+
+    /** Fills the Add duty form's lists (once) and its defaults (every time). */
+    function openAddDuty() {
+        if (!el('addDutyCourse').options || !el('addDutyCourse').options.length) {
+            el('addDutyCourse').innerHTML = DATA.courses.map(c =>
+                `<option value="${esc(c.code)}">${esc(c.code + ' — ' + c.name)}</option>`).join('');
+            // Start: every slot's hour (8 … 11, 1 … 4 PM); never 12.
+            el('addDutyStart').innerHTML = SLOTS.map(slot =>
+                `<option value="${SLOT_HOURS[slot]}">${esc(slotLabel(slot))}</option>`).join('');
+            el('addDutyLength').innerHTML = [1, 2, 3, 4].map(n =>
+                `<option value="${n}">${n} hour${n === 1 ? '' : 's'}</option>`).join('');
+            el('addDutyRoom').innerHTML = '<option value="">No room</option>' + DATA.rooms.map(r =>
+                `<option value="${esc(r.code)}">${esc(r.code + ' (' + r.capacity + ' seats)')}</option>`).join('');
+        }
+        el('addDutyName').value = '';
+        el('addDutyDate').min = DATA.today;
+        el('addDutyDate').value = firstWeekday(DATA.today > shownWeek().from ? DATA.today : shownWeek().from);
+        el('addDutyError').hidden = true;
+        renderAddDutyFor();
+        openModal('addDutyModal');
+    }
+
+    /** "For PRM — Prof. R. Munasinghe": the lecturer the duty is listed under. */
+    function renderAddDutyFor() {
+        const c = DATA.courses.find(x => x.code === el('addDutyCourse').value);
+        el('addDutyFor').textContent = !c ? ''
+            : c.lecturer ? 'Listed under the lecturer in charge: ' + c.lecturer + ' — ' + c.lecturer_name
+            : 'This course has no lecturer in charge, so it is listed under you.';
+    }
+
+    function sendAddDuty() {
+        const body = {
+            course_code:    el('addDutyCourse').value,
+            title:          el('addDutyName').value.trim(),
+            date:           el('addDutyDate').value,
+            start_hour:     Number(el('addDutyStart').value),
+            duration_hours: Number(el('addDutyLength').value),
+            headcount:      Number(el('addDutyHeadcount').value),
+            room_code:      el('addDutyRoom').value,
+        };
+        el('addDutyError').hidden = true;
+        if (pending.has('add')) return;
+        pending.add('add');
+        el('addDutySave').disabled = true;
+        sendJson('POST', '/workload/duties', body)
+            .then(data => {
+                applyServer(data);
+                // Show the week the new duty is in.
+                const i = DATA.weeks.findIndex(w => body.date >= w.from && body.date <= w.to);
+                if (i >= 0) weekIndex = i;
+                render();
+                closeModal('addDutyModal');
+                ttToast.success('Duty added. Fill it, or add people with +.');
+            })
+            .catch(err => {
+                el('addDutyError').textContent = err.message;
+                el('addDutyError').hidden = false;
+            })
+            .finally(() => { pending.delete('add'); el('addDutySave').disabled = false; });
+    }
+
     // ----------------------------------------------------------------- wiring
     // workload_hub.js owns the tab bar and the panel visibility; this only
     // tracks which of its panels to render.
     document.addEventListener('hub:tab', e => {
-        const map = { week: 'week', requests: 'requests', free: 'availability' };
+        const map = { duties: 'duties', free: 'availability' };
         if (!map[e.detail.tab]) return;
         view = map[e.detail.tab];
         render();
     });
 
     el('autoAllocateBtn').addEventListener('click', () => {
-        // The server does the whole week in one go, today and later only:
-        // first anyone on leave hands over to the cover they named (if that
-        // cover passes the same checks), then every short duty is filled, one
-        // after another, so each pick counts towards the next.
-        act('allocate-week', 'POST', '/workload/duties/allocate-week', null, (data, results) => {
+        // The server does the whole shown week in one go, today and later
+        // only: first anyone on leave hands over to the cover they named (if
+        // that cover passes the same checks), then every short duty is
+        // filled, one after another, so each pick counts towards the next.
+        const w = shownWeek();
+        confirmThen('Auto-allocate ' + w.label + '?',
+            'Leave covers are swapped in first, then every short duty from today on is filled with the least-loaded free staff. Everyone added or swapped out is told.',
+            'Auto-allocate', false, () => allocateWeek(w));
+    });
+
+    function allocateWeek(w) {
+        act('allocate-week', 'POST', '/workload/duties/allocate-week', { week: w.from }, (data, results) => {
             const swaps = data.swaps || [];
             const filled = results.filter(x => x.result.picked.length);
             if (!filled.length && !swaps.length) {
@@ -857,7 +1108,11 @@
                     </div>`);
             }
         });
-    });
+    }
+
+    el('weekPrev').addEventListener('click', () => { if (weekIndex > 0) { weekIndex--; render(); } });
+    el('weekNext').addEventListener('click', () => { if (weekIndex < DATA.weeks.length - 1) { weekIndex++; render(); } });
+    el('addDutyBtn').addEventListener('click', openAddDuty);
 
     el('dutyGrid').addEventListener('click', e => {
         const fill = e.target.closest('[data-fill]');
@@ -872,7 +1127,12 @@
         const cover = e.target.closest('[data-cover]');
         if (cover) {
             const [id, code] = cover.dataset.cover.split('|');
-            act('cover|' + id, 'POST', dutyUrl(id, '/cover'), { staff_code: code });
+            const d = duties.find(x => x.id === id);
+            const who = d ? usableCover(code, d) : null;
+            confirmThen('Swap ' + code + ' for ' + (who || 'their cover') + '?',
+                code + ' is taken off ' + (d ? d.course : 'this duty') + ' and ' + (who || 'the cover') + ' goes on. Both are told.',
+                'Swap', false,
+                () => act('cover|' + id, 'POST', dutyUrl(id, '/cover'), { staff_code: code }));
             return;
         }
         // No usable cover: the server drops them and picks a replacement,
@@ -880,12 +1140,18 @@
         const replace = e.target.closest('[data-replace]');
         if (replace) {
             const [id, code] = replace.dataset.replace.split('|');
-            act('replace|' + id, 'POST', dutyUrl(id, '/replace'), { staff_code: code }, (data, results) => {
-                const d = duties.find(x => x.id === id);
-                showAllocationResult('Replaced ' + code + ' on ' + (d ? d.course : ''), results);
-            });
+            const d = duties.find(x => x.id === id);
+            confirmThen('Replace ' + code + '?',
+                code + ' is taken off ' + (d ? d.course : 'this duty') + ' and the allocator picks someone else. Both are told.',
+                'Replace', true,
+                () => act('replace|' + id, 'POST', dutyUrl(id, '/replace'), { staff_code: code }, (data, results) => {
+                    const dd = duties.find(x => x.id === id);
+                    showAllocationResult('Replaced ' + code + ' on ' + (dd ? dd.course : ''), results);
+                }));
             return;
         }
+        const cancel = e.target.closest('[data-cancel]');
+        if (cancel) { openCancel(cancel.dataset.cancel); return; }
         const swap = e.target.closest('[data-swap]');
         if (swap) { showSwap(swap.dataset.swap); return; }
         const invite = e.target.closest('[data-invite]');
@@ -906,7 +1172,11 @@
         const rm = e.target.closest('[data-swap-remove]');
         if (rm) {
             const [id, code] = rm.dataset.swapRemove.split('|');
-            act('staff|' + id, 'DELETE', dutyUrl(id, '/staff/' + encodeURIComponent(code)), null, () => showSwap(id));
+            const d = duties.find(x => x.id === id);
+            confirmThen('Remove ' + code + '?',
+                'Take ' + code + ' off ' + (d ? dutyLine(d) : 'this duty') + '? They are told.',
+                'Remove', true,
+                () => act('staff|' + id, 'DELETE', dutyUrl(id, '/staff/' + encodeURIComponent(code)), null, () => showSwap(id)));
         }
     });
 
@@ -923,12 +1193,24 @@
         renderRequests();
     });
 
-    // Approving a request (booking the named staff for every week it runs
-    // and allocating the open places) is saved by the server from Phase 4.
-    // Until then the button stays disabled (renderRequests()).
-    el('batchApproveBtn').addEventListener('click', () => {
-        ttToast.info("Approving requests isn't available yet.");
+    el('requestsBody').addEventListener('click', e => {
+        const ok = e.target.closest('[data-approve]');
+        if (ok) { approve([ok.dataset.approve]); return; }
+        const no = e.target.closest('[data-reject]');
+        if (no) openReject(no.dataset.reject);
     });
+
+    el('batchApproveBtn').addEventListener('click', () => approve([...selected]));
+
+    // Reject drawer: the red button (or Enter) sends it; Keep it closes.
+    el('rejectForm').addEventListener('submit', e => { e.preventDefault(); sendReject(); });
+
+    // Cancel drawer.
+    el('cancelDutyConfirm').addEventListener('click', sendCancel);
+
+    // Add duty drawer.
+    el('addDutyCourse').addEventListener('change', renderAddDutyFor);
+    el('addDutyForm').addEventListener('submit', e => { e.preventDefault(); sendAddDuty(); });
 
     el('availDaySeg').addEventListener('click', e => {
         const btn = e.target.closest('[data-day]');
@@ -960,7 +1242,10 @@
 
     [['allocModal', 'allocModalClose', 'allocModalDismiss'],
      ['swapModal', 'swapModalClose', 'swapModalDismiss'],
-     ['inviteModal', 'inviteModalClose', 'inviteModalDismiss']].forEach(([modal, close, dismiss]) => {
+     ['inviteModal', 'inviteModalClose', 'inviteModalDismiss'],
+     ['addDutyModal', 'addDutyClose', 'addDutyCancel'],
+     ['cancelDutyModal', 'cancelDutyClose', 'cancelDutyKeep'],
+     ['rejectModal', 'rejectClose', 'rejectKeep']].forEach(([modal, close, dismiss]) => {
         el(close).addEventListener('click', () => closeModal(modal));
         el(dismiss).addEventListener('click', () => closeModal(modal));
         el(modal).addEventListener('click', e => { if (e.target === el(modal)) closeModal(modal); });
@@ -969,7 +1254,8 @@
     document.addEventListener('keydown', e => {
         if (e.key !== 'Escape') return;
         if (!el('availStaffPop').hidden) { toggleStaffPop(false); el('availStaffBtn').focus(); return; }
-        ['allocModal', 'swapModal', 'inviteModal'].forEach(m => { if (!el(m).hidden) closeModal(m); });
+        ['allocModal', 'swapModal', 'inviteModal', 'addDutyModal', 'cancelDutyModal', 'rejectModal']
+            .forEach(m => { if (!el(m).hidden) closeModal(m); });
     });
 
     render();

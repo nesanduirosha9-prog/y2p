@@ -1,6 +1,6 @@
 // workload_hub.js — tab switching for the Workload page (/workload/distribution).
 //
-// Each panel lists the tabs that show it (data-hub-panel="week requests free").
+// Each panel lists the tabs that show it (data-hub-panel="duties", "free", …).
 // Switching a tab keeps ?tab= in the URL so a reload or a shared link opens the
 // same tab, and fires `hub:tab` so scheduler.js can re-render the panel it
 // owns. workload_matrix.js needs no notice: its panel is always rendered.
@@ -43,7 +43,8 @@
         if (b) show(b.dataset.tab);
     });
 
-    // scheduler.js jumps to "This week" after approving requests.
+    // Lets another script switch tabs (kept for callers; scheduler.js now
+    // shows its results on the Duties tab itself).
     window.wmHubShow = show;
 
     show(hub.dataset.tab);

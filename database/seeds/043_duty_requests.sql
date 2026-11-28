@@ -1,37 +1,46 @@
--- 043_duty_requests.sql — pending lecturer requests for the Coordinator's
--- Requests tab, with the instructors some of them named.
+-- 043_duty_requests.sql — pending requests for the Coordinator's Duties tab,
+-- each for a real timetable session (seed 016) on dates that session runs on,
+-- with the people some of them named and the dates they ticked.
 --
--- Dates are relative to this week's Monday (@mon) and all fall in NEXT week
--- (Tue..Fri = @mon + 8..11 days), so "Approve" never tries to book a past
--- date whatever day the database is seeded on. Keep any new offset on a
--- weekday: 5, 6, 12 and 13 are weekends.
+-- Dates are relative to this week's Monday (@mon) and fall in the NEXT weeks
+-- (@mon + 7 is next Monday), so "Approve" never tries to book a past date
+-- whatever day the database is seeded on. Keep every date on the session's
+-- weekday.
 --
--- Each requester is the lecturer of that course in 004_course_staff.sql.
--- Two requests repeat (IS2201 for 3 weeks, CS4401 for 2), so approving them
--- creates several duties. MAB is named for a Tuesday 10-12 test although seed
--- 042 has MAB in a meeting Tue 10-11: named staff go on anyway and the board
--- shows the problem.
+--   r1  CS2201 Mon 8-10 lab (LAB-B)      practical   sent by its lecturer PRM
+--       next Monday · 3 people, PRM named MAB and TSS
+--   r2  IS1103 Fri 1-2 PM lab (LAB-C)    practical   sent by MAD, an instructor
+--       of IS1103, ON BEHALF of the lecturer DLO
+--       next Friday and the one after (two ticked dates) · 2 people, MYB named
+--   r3  CS2203 Thu 10-11 tutorial        tutorial    sent by its lecturer DEP
+--       next Thursday · 2 people, nobody named · "Two groups in parallel"
+--   r4  CS1102 Tue 10-12 lecture (LT-301) assessment sent by its lecturer PJO
+--       next Tuesday · 4 people, MNA and MEQ named (the course's instructors)
 --
--- Times follow the teaching day (DutyModel): nothing starts before 8 AM and
--- no request runs through the 12-1 PM lunch break. The CS4401 vivas are a
--- morning panel, 8-12.
+-- Times follow the teaching day (DutyModel): from 8 AM, ending by 5 PM, never
+-- through the 12-1 PM lunch break.
 --
--- Re-runnable: deleting the requests also removes their named staff
--- (duty_request_staff CASCADE); any duty created from them keeps existing
--- with request_id set to NULL.
+-- Re-runnable: deleting the requests also removes their named staff and dates
+-- (CASCADE); any duty created from them keeps existing with request_id NULL.
 DELETE FROM duty_requests;
 
 SET @mon = CURDATE() - INTERVAL WEEKDAY(CURDATE()) DAY;
 SET @r1 = UUID(), @r2 = UUID(), @r3 = UUID(), @r4 = UUID();
 
 INSERT INTO duty_requests
-    (id, requester_code, course_code, title, room_code, first_date, weeks, start_hour, duration_hours, headcount, note) VALUES
-    (@r1, 'PRM', 'CS2201', 'Data Structures Lab Test',             'LAB-A',  @mon + INTERVAL 8 DAY,  1, 10, 2, 3, NULL),
-    (@r2, 'DKA', 'IS2201', 'Systems Analysis In-class Assessment', 'LT-201', @mon + INTERVAL 9 DAY,  3, 13, 2, 2, NULL),
-    (@r3, 'DEP', 'CS2203', 'OS Practical Evaluation',              'LAB-B',  @mon + INTERVAL 10 DAY, 1, 8,  2, 3, 'Two lab groups in parallel'),
-    (@r4, 'DSC', 'CS4401', 'Final Year Project Progress Vivas',    'LT-401', @mon + INTERVAL 11 DAY, 2, 8,  4, 4, 'Morning panel');
+    (id, requester_code, sent_by_code, course_code, category, title, room_code, start_hour, duration_hours, headcount, note) VALUES
+    (@r1, 'PRM', 'PRM', 'CS2201', 'practical',  'Data Structures Lab Test',   'LAB-B',  8,  2, 3, NULL),
+    (@r2, 'DLO', 'MAD', 'IS1103', 'practical',  'Spreadsheet Lab Support',    'LAB-C',  13, 1, 2, NULL),
+    (@r3, 'DEP', 'DEP', 'CS2203', 'tutorial',   'OS Tutorial Support',        NULL,     10, 1, 2, 'Two groups in parallel'),
+    (@r4, 'PJO', 'PJO', 'CS1102', 'assessment', 'In-class Assessment',        'LT-301', 10, 2, 4, NULL);
+
+INSERT INTO duty_request_dates (request_id, duty_date) VALUES
+    (@r1, @mon + INTERVAL 7 DAY),
+    (@r2, @mon + INTERVAL 11 DAY), (@r2, @mon + INTERVAL 18 DAY),
+    (@r3, @mon + INTERVAL 10 DAY),
+    (@r4, @mon + INTERVAL 8 DAY);
 
 INSERT INTO duty_request_staff (request_id, staff_code) VALUES
     (@r1, 'MAB'), (@r1, 'TSS'),
     (@r2, 'MYB'),
-    (@r4, 'MAB'), (@r4, 'MKO');
+    (@r4, 'MNA'), (@r4, 'MEQ');

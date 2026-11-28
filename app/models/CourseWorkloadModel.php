@@ -4,6 +4,7 @@ namespace app\models;
 
 use app\core\Database;
 use app\core\WorkloadPrototypeData;
+use app\services\WorkloadNotifier;
 use PDO;
 use PDOException;
 
@@ -58,7 +59,9 @@ use PDOException;
 //     you its 'instructor' there; leaving it removes that row. The timetable
 //     and course pages read instructors from course_staff;
 //   - one allocation_log row is written (kind = 'course'), so the History tab
-//     can show it even after the allocation itself is gone.
+//     can show it even after the allocation itself is gone;
+//   - the person is told (WorkloadNotifier), but only once the transaction
+//     has committed: flush() after commit, discard() after a rollback.
 // The real work is in doAssign() / doUnassign(), which run inside a
 // transaction the caller has already opened. That is how move() does both
 // halves atomically, and how releaseStaff() runs inside deactivate()'s.
@@ -76,6 +79,21 @@ class CourseWorkloadModel
         'assignment_marking' => 'Assignment Marking',
         'coord_lecture'      => 'Coordination (Lecture)',
         'coord_projects'     => 'Coordination (Projects)',
+    ];
+
+    /**
+     * Which timetable sessions the instructors of a course attend, by the
+     * course's type. THE rule behind both "who is busy when" (Who's free,
+     * AvailabilityModel::grid()) and "what is in my calendar"
+     * (sessionsForInstructor()), so the two always agree. Everyone the
+     * Coordinator puts on a course counts as busy in these sessions, even if
+     * only one of them ends up taking a given tutorial (decided 2026-11-28).
+     * Assignment Marking and Coordination are done outside the timetable:
+     * no sessions.
+     */
+    public const ATTENDS = [
+        'practicals' => ['lab', 'practical'],
+        'tutorials'  => ['tutorial'],
     ];
 
     /** What a course with no type shows. */
@@ -134,6 +152,19 @@ class CourseWorkloadModel
     {
         $name = WorkloadPrototypeData::currentSemester()['name'];   // 'Semester 1'
         return str_ends_with($name, '2') ? 2 : 1;
+    }
+
+    /**
+     * The last teaching day of the current semester ('YYYY-MM-DD'): the
+     * Friday of its final week (start + weeks*7 - 3 days). Reads the fixture
+     * calendar until Part 3's CalendarModel exists, like semesterNumber().
+     */
+    public static function semesterEnd(): string
+    {
+        $sem = WorkloadPrototypeData::currentSemester();
+        return (new \DateTimeImmutable($sem['start']))
+            ->modify('+' . ($sem['weeks'] * 7 - 3) . ' days')
+            ->format('Y-m-d');
     }
 
     // ------------------------------------------------------------------
@@ -408,6 +439,67 @@ class CourseWorkloadModel
     }
 
     /**
+     * The timetable sessions $staff should see in their own calendar as an
+     * INSTRUCTOR: for every course of $semester they are on, the sessions
+     * that match the course's type:
+     *   Practicals  -> its lab and practical sessions
+     *   Tutorials   -> its tutorial sessions
+     *   Assignment Marking / Coordination / Not set -> none (that work is
+     *                  done outside the timetable)
+     * Same shape as TimetableSessionModel::forStaffManager() (Part 2), so
+     * their staff timetable can simply add these to the sessions it shows:
+     *   ['course_code' => 'CS1101', 'course_name' => '…', 'day_of_week' => 'mon',
+     *    'start_hour' => 8, 'duration_hours' => 2, 'session_type' => 'lab']
+     */
+    public function sessionsForInstructor(string $staff, int $semester): array
+    {
+        $attends = self::ATTENDS;
+
+        $wanted = [];   // course code => session types to show
+        foreach ($this->courses($semester) as $c) {
+            if (in_array($staff, $c['instructors'], true) && isset($attends[$c['type'] ?? ''])) {
+                $wanted[$c['code']] = $attends[$c['type']];
+            }
+        }
+        if ($wanted === []) {
+            return [];
+        }
+
+        // Every session of those courses; keep the matching types in PHP.
+        // One placeholder per course code (:c0, :c1, …).
+        $placeholders = [];
+        $params = ['sem' => $semester];
+        foreach (array_keys($wanted) as $i => $code) {
+            $placeholders[] = ':c' . $i;
+            $params['c' . $i] = $code;
+        }
+        $stmt = Database::getConnection()->prepare(
+            "SELECT DISTINCT ts.course_code, c.title, ts.day_of_week, ts.start_hour, ts.duration_hours, ts.session_type
+             FROM timetable_sessions ts
+             JOIN courses c ON c.code = ts.course_code
+             WHERE ts.semester = :sem AND ts.course_code IN (" . implode(', ', $placeholders) . ")
+             ORDER BY FIELD(ts.day_of_week, 'mon', 'tue', 'wed', 'thu', 'fri'), ts.start_hour"
+        );
+        $stmt->execute($params);
+
+        $out = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            if (!in_array($row['session_type'], $wanted[$row['course_code']], true)) {
+                continue;
+            }
+            $out[] = [
+                'course_code'    => $row['course_code'],
+                'course_name'    => $row['title'],
+                'day_of_week'    => $row['day_of_week'],
+                'start_hour'     => (int) $row['start_hour'],
+                'duration_hours' => (int) $row['duration_hours'],
+                'session_type'   => $row['session_type'],
+            ];
+        }
+        return $out;
+    }
+
+    /**
      * Load per roster member: the "Workload Allocation" sheet's row, plus
      * this week's duties.
      *   ['code', 'name', 'active', 'paused',
@@ -544,10 +636,12 @@ class CourseWorkloadModel
             }
             $this->doAssign($pdo, $snap, $staff, $actor);
             $pdo->commit();
+            WorkloadNotifier::flush();
             return true;
         } catch (PDOException $e) {
             // e.g. two clicks racing: the second INSERT hits the primary key.
             $pdo->rollBack();
+            WorkloadNotifier::discard();
             return false;
         }
     }
@@ -561,12 +655,15 @@ class CourseWorkloadModel
             $snap = $this->courseSnapshot($pdo, $course);
             if ($snap === null || !$this->doUnassign($pdo, $snap, $staff, $actor, $note)) {
                 $pdo->rollBack();
+                WorkloadNotifier::discard();
                 return false;
             }
             $pdo->commit();
+            WorkloadNotifier::flush();
             return true;
         } catch (PDOException $e) {
             $pdo->rollBack();
+            WorkloadNotifier::discard();
             return false;
         }
     }
@@ -584,13 +681,16 @@ class CourseWorkloadModel
             $snap = $this->courseSnapshot($pdo, $course);
             if ($snap === null || !$this->doUnassign($pdo, $snap, $from, $actor, 'moved to ' . $to)) {
                 $pdo->rollBack();
+                WorkloadNotifier::discard();
                 return false;
             }
             $this->doAssign($pdo, $snap, $to, $actor);
             $pdo->commit();
+            WorkloadNotifier::flush();
             return true;
         } catch (PDOException $e) {
             $pdo->rollBack();
+            WorkloadNotifier::discard();
             return false;
         }
     }
@@ -790,6 +890,8 @@ class CourseWorkloadModel
         )->execute(['course' => $snap['code'], 'staff' => $staff]);
 
         $this->logCourseEvent($snap, $staff, 'added', null, $actor);
+        WorkloadNotifier::queue($staff, 'Course allocation',
+            'Added to ' . $snap['code'] . ' ' . $snap['title'] . ' (' . $snap['type_label'] . ') for this semester', 'success');
     }
 
     /**
@@ -812,6 +914,8 @@ class CourseWorkloadModel
         )->execute(['course' => $snap['code'], 'staff' => $staff]);
 
         $this->logCourseEvent($snap, $staff, 'removed', $note === '' ? null : $note, $actor);
+        WorkloadNotifier::queue($staff, 'Course allocation',
+            'Removed from ' . $snap['code'] . ' ' . $snap['title'] . ($note === '' ? '' : ' — ' . $note), 'warning');
         return true;
     }
 

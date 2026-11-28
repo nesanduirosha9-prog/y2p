@@ -113,6 +113,7 @@
 .hist-how-cover       { background: #fef3c7; color: #b45309; }
 .hist-how-replacement { background: #ffedd5; color: #c2410c; }
 .hist-how-removed     { background: #fee2e2; color: #b91c1c; }
+.hist-how-cancelled   { background: #f1f5f9; color: #64748b; text-decoration: line-through; }
 .hist-how-allocated   { background: #ecfdf5; color: #047857; }
 .hist-how-added       { background: #d1fae5; color: #047857; }
 

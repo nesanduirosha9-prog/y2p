@@ -24,8 +24,11 @@
 --                    at that moment ("Practicals"), event_date = the day it
 --                    happened, start_hour/duration_hours NULL.
 --   kind = 'duty'    a duty change.    how = auto | requested | manual |
---                    cover | replacement | removed (the duty_assignments.how
---                    values, plus removed). title = the duty title,
+--                    cover | replacement | removed | cancelled (the
+--                    duty_assignments.how values, plus removed, plus
+--                    cancelled: the Coordinator cancelled an upcoming duty
+--                    and the duty itself was deleted, one row per person who
+--                    was on it). title = the duty title,
 --                    event_date = the DUTY's date (so History groups it by
 --                    the week it happens in), duty_id and hours set.
 -- `note` is the human reason ("covering MAB (Sick leave)", "account
@@ -56,7 +59,7 @@ CREATE TABLE allocation_log (
     kind           ENUM('duty','course') NOT NULL,
     event_date     DATE         NOT NULL,
     staff_code     VARCHAR(12)  NOT NULL,
-    how            ENUM('allocated','added','removed','auto','requested','manual','cover','replacement') NOT NULL,
+    how            ENUM('allocated','added','removed','auto','requested','manual','cover','replacement','cancelled') NOT NULL,
     note           VARCHAR(255) NULL,
     course_code    VARCHAR(20)  NOT NULL,
     course_name    VARCHAR(150) NOT NULL,

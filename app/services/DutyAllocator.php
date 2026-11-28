@@ -294,6 +294,16 @@ class DutyAllocator
         return $this->duties[$id] ?? null;
     }
 
+    /**
+     * After DutyModel::create(): a new duty joins the allocator's copy, so
+     * the next picks (and "already booked that day", "fewest duties that
+     * week") count it. Approving a weekly request adds one per week.
+     */
+    public function addDuty(array $duty): void
+    {
+        $this->duties[$duty['id']] = $duty;
+    }
+
     /** After addAssignment(): $code is now on the duty. */
     public function apply(string $dutyId, string $code): void
     {

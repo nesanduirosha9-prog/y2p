@@ -3,13 +3,17 @@
 // Renders everything from the #wmData payload that
 // WorkloadController::distribution() emits (CourseWorkloadModel's rows).
 //
-// It follows the department's workload spreadsheet, one view per sheet:
-//   By course     the "Workload" sheet: each course's type (P/T/AM) and who
-//                 instructs it, with the hours each of them gets
-//   Course hours  the "Course Workload" sheet: lecture and coursework hours a
-//                 week, students, the TAL/TI lecturer, and the semester figures
-//   By staff      the "Workload Allocation" sheet: per person, hours and count
-//                 per type, total hours and total tasks
+// It follows the department's workload spreadsheet, one view per sheet,
+// on two tabs of the Workload page:
+//   Allocations tab
+//     By course     the "Workload" sheet: each course's type (P/T/AM) and who
+//                   instructs it, with the hours each of them gets
+//     By staff      the "Workload Allocation" sheet: per person, hours and
+//                   count per type, total hours and total tasks
+//   Course hours tab (set up once a semester, so its own, last, tab)
+//                   the "Course Workload" sheet: lecture and coursework hours
+//                   a week, students, the TAL/TI lecturer, the semester figures
+// Each tab has its own search and filters (state / hoursState).
 // Hours are per person for the whole SEMESTER. The server works them out
 // (CourseWorkloadModel::hoursFor() / talHours()) and sends them in each row
 // (c.hours, c.tal_hours); this file only adds them up. The one exception is
@@ -31,6 +35,9 @@
 // of the data only AFTER the server says yes. The browser still checks
 // blockReason() first, for instant feedback, but the server re-checks
 // everything and its answer (and its message, on a refusal) is what counts.
+// Taking someone off a course, Apply all, and changing the type of a course
+// people are on ask "Are you sure?" first (ttConfirm(), js/confirm.js).
+// The server tells the people affected once a change is saved.
 // One row per course of the semester, so a row's id is simply its course code.
 //
 // "Suggest allocation" (suggestPlan()) first proposes people for every course
@@ -64,6 +71,8 @@
     const BAND_LABEL = { over: 'Overloaded', heavy: 'Heavy', ok: 'Balanced', under: 'Under-used' };
 
     const state = { view: 'course', search: '', year: 'all', program: 'all', type: 'all', staff: null };
+    // The Course hours tab's own filters.
+    const hoursState = { search: '', year: 'all', program: 'all', type: 'all' };
 
     // ---------------------------------------------------------------- helpers
     const el = id => document.getElementById(id);
@@ -196,14 +205,15 @@
     }
 
     // ------------------------------------------------------------- filtering
-    function visibleCourses() {
-        const q = state.search.trim().toLowerCase();
+    /** The courses that pass filter set `f` (state, or hoursState for the Course hours tab). */
+    function visibleCourses(f = state) {
+        const q = f.search.trim().toLowerCase();
         return courses.filter(c => {
-            if (state.year !== 'all' && String(c.year) !== state.year) return false;
-            if (state.program !== 'all' && c.program !== state.program) return false;
-            if (state.type === 'none' && c.type) return false;
-            if (state.type !== 'all' && state.type !== 'none' && c.type !== state.type) return false;
-            if (state.staff && !c.instructors.includes(state.staff)) return false;
+            if (f.year !== 'all' && String(c.year) !== f.year) return false;
+            if (f.program !== 'all' && c.program !== f.program) return false;
+            if (f.type === 'none' && c.type) return false;
+            if (f.type !== 'all' && f.type !== 'none' && c.type !== f.type) return false;
+            if (f.staff && !c.instructors.includes(f.staff)) return false;
             if (q) {
                 const hay = (c.code + ' ' + c.name + ' ' + c.lecturers.join(' ') + ' ' + c.lecturer_name + ' ' +
                     c.program + ' ' + typeLabel(c.type) + ' ' + c.instructors.join(' ') + ' ' + c.tal).toLowerCase();
@@ -366,9 +376,13 @@
         }).join('');
     }
 
-    /** View 2, the "Course Workload" sheet: the figures each course's hours come from. */
-    function renderHoursView(list) {
-        el('wmThead').innerHTML = `
+    /**
+     * The Course hours tab, the "Course Workload" sheet: the figures each
+     * course's hours come from. Its own table, filters and count line.
+     */
+    function renderHoursTab() {
+        const list = visibleCourses(hoursState);
+        el('wmHoursThead').innerHTML = `
             <tr>
                 <th style="width:120px;">Course</th>
                 <th style="width:130px;">Lecturer in-charge</th>
@@ -385,7 +399,7 @@
 
         // The pencil sits next to the course code, in the first column, which
         // stays in view while this wide table scrolls sideways.
-        el('wmTbody').innerHTML = list.map(c => `
+        el('wmHoursTbody').innerHTML = list.map(c => `
             <tr class="wm-data-row" data-course="${esc(c._id)}">
                 <td>
                     <span class="wm-course-edit">
@@ -411,6 +425,13 @@
                     : '<span class="wm-none">—</span>'}</td>
                 <td class="wm-num">${c.tal ? hrs(c.tal_hours) : '<span class="wm-none">—</span>'}</td>
             </tr>`).join('');
+
+        el('wmHoursEmpty').hidden = list.length > 0;
+        const filtered = hoursState.search || hoursState.year !== 'all' || hoursState.program !== 'all' || hoursState.type !== 'all';
+        el('wmHoursClear').hidden = !filtered;
+        el('wmHoursCount').textContent = filtered
+            ? `Showing ${list.length} of ${courses.length} courses`
+            : `${courses.length} courses`;
     }
 
     /** View 3, the "Workload Allocation" sheet: one row per person. */
@@ -506,8 +527,7 @@
             total = Object.keys(load).length;
             noun = 'staff';
         } else {
-            if (state.view === 'hours') renderHoursView(list);
-            else renderCourseView(list, load, med);
+            renderCourseView(list, load, med);
             count = list.length;
             total = courses.length;
             noun = 'courses';
@@ -524,6 +544,9 @@
         if (state.staff) {
             el('wmResultCount').textContent += ' · filtered to ' + state.staff;
         }
+
+        // The Course hours tab shows the same rows, so it is redrawn too.
+        renderHoursTab();
     }
 
     // ------------------------------------------------------------- mutations
@@ -681,6 +704,19 @@
                 toast(c.code + '’s hours saved');
             })
             .finally(() => pending.delete(key));
+    }
+
+    /**
+     * "Are you sure?" before taking someone off a course: runs unassign()
+     * only on yes. Resolves when done either way, so the drawer can redraw.
+     */
+    function confirmUnassign(courseId, code) {
+        const c = courses.find(x => x._id === courseId);
+        if (!c) return Promise.resolve();
+        const s = staffByCode[code];
+        return ttConfirm('Take ' + (s ? s.name + ' (' + code + ')' : code) + ' off ' + c.code + ' ' + c.name + '? They are told.',
+            { title: 'Remove ' + code + '?', confirmText: 'Remove', danger: true })
+            .then(ok => (ok ? unassign(courseId, code) : undefined));
     }
 
     /** Tells the History tab (js/workload_history.js) about a course change. */
@@ -1103,22 +1139,48 @@
         const rm = e.target.closest('[data-remove]');
         if (rm) {
             const [courseId, code] = rm.dataset.remove.split('|');
-            unassign(courseId, code);
+            confirmUnassign(courseId, code);
             return;
         }
         const add = e.target.closest('[data-add]');
-        if (add) { openDrawer(add.dataset.add); return; }
+        if (add) openDrawer(add.dataset.add);
+    });
+
+    // Course hours tab: its filters, and the pencil that opens the editor.
+    el('wmHoursTbody').addEventListener('click', e => {
         const edit = e.target.closest('[data-hours]');
         if (edit) openHours(edit.dataset.hours);
+    });
+    el('wmHoursSearch').addEventListener('input', e => { hoursState.search = e.target.value; renderHoursTab(); });
+    el('wmHoursYear').addEventListener('change', e => { hoursState.year = e.target.value; renderHoursTab(); });
+    el('wmHoursProgram').addEventListener('change', e => { hoursState.program = e.target.value; renderHoursTab(); });
+    el('wmHoursType').addEventListener('change', e => { hoursState.type = e.target.value; renderHoursTab(); });
+    el('wmHoursClear').addEventListener('click', () => {
+        Object.assign(hoursState, { search: '', year: 'all', program: 'all', type: 'all' });
+        el('wmHoursSearch').value = '';
+        el('wmHoursYear').value = 'all';
+        el('wmHoursProgram').value = 'all';
+        el('wmHoursType').value = 'all';
+        renderHoursTab();
     });
 
     // The Type dropdown in the By course view saves as soon as it changes.
     // Its first option ("… (timetable)" / "Use timetable") has the value "",
     // which means null: back to what the timetable gives.
+    // Changing the type of a course people are already on changes their
+    // hours, so that asks first; "no" redraws, which puts the dropdown back.
     el('wmTbody').addEventListener('change', e => {
         const sel = e.target.closest('[data-type-course]');
         if (!sel) return;
-        setType(sel.dataset.typeCourse, sel.value === '' ? null : sel.value);
+        const courseId = sel.dataset.typeCourse;
+        const type = sel.value === '' ? null : sel.value;
+        const c = courses.find(x => x._id === courseId);
+        if (!c || !c.instructors.length) { setType(courseId, type); return; }
+        const n = c.instructors.length;
+        ttConfirm('The ' + n + ' ' + (n === 1 ? 'person' : 'people') + ' on ' + c.code + ' (' + c.instructors.join(', ') +
+                ') will have their hours worked out for the new type.',
+            { title: 'Change ' + c.code + "'s type?", confirmText: 'Change type' })
+            .then(ok => { if (ok) setType(courseId, type); else render(); });
     });
 
     el('wmDrawerBody').addEventListener('click', e => {
@@ -1128,7 +1190,7 @@
         const addBtn = e.target.closest('[data-drawer-add]');
         if (addBtn && drawerCourse) { assign(drawerCourse._id, addBtn.dataset.drawerAdd).then(renderDrawer); return; }
         const rmBtn = e.target.closest('[data-drawer-remove]');
-        if (rmBtn && drawerCourse) { unassign(drawerCourse._id, rmBtn.dataset.drawerRemove).then(renderDrawer); }
+        if (rmBtn && drawerCourse) { confirmUnassign(drawerCourse._id, rmBtn.dataset.drawerRemove).then(renderDrawer); }
     });
 
     el('wmDrawerSearch').addEventListener('input', renderDrawer);
@@ -1183,9 +1245,17 @@
         // stop at the first refusal so nothing is applied on a stale plan.
         // Then work the suggestions out again from what was really saved.
         el('wmBalanceApplyAll').addEventListener('click', () => {
+            const todo = plan.steps.filter(st => !st.done);
+            const moves = todo.filter(st => st.kind === 'move').length;
+            ttConfirm('Apply all ' + todo.length + ' suggestions' + (moves ? ', including ' + moves + ' move' + (moves === 1 ? '' : 's') + ' that take someone off a course' : '') +
+                    '? Everyone affected is told.',
+                { title: 'Apply all suggestions?', confirmText: 'Apply all' })
+                .then(ok => { if (ok) applyAll(todo); });
+        });
+
+        function applyAll(todo) {
             const btn = el('wmBalanceApplyAll');
             btn.disabled = true;
-            const todo = plan.steps.filter(st => !st.done);
             let applied = 0;
             todo.reduce(
                 (chain, st) => chain.then(ok => ok ? applyStep(st).then(saved => { if (saved) applied++; return saved; }) : false),
@@ -1194,7 +1264,7 @@
                 toast(allSaved ? 'Applied all ' + applied + ' suggestions.' : 'Applied ' + applied + ' of ' + todo.length + '; stopped at the first refusal.', allSaved ? 'success' : 'warning');
                 renderSuggestions();
             });
-        });
+        }
     }
 
     // Course hours editor (on the page only for the Coordinator).

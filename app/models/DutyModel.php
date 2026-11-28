@@ -3,6 +3,8 @@
 namespace app\models;
 
 use app\core\Database;
+use app\core\Uuid;
+use app\services\WorkloadNotifier;
 use PDO;
 
 // DutyModel: the Duty Scheduler (Workload → This week / Requests / Who's free).
@@ -15,10 +17,16 @@ use PDO;
 //      Reads:  between() / find()  one duty in exactly the shape
 //              WorkloadPrototypeData::duties() had, so js/scheduler.js
 //              keeps working, plus the keys the server needs.
-//      Writes: addAssignment() / removeAssignment()  put someone on a duty
+//      Writes: create()  a new duty (by hand, or one week of an approved
+//              request);
+//              cancel()  an upcoming duty is called off: a 'cancelled'
+//              History row for everyone on it, then the duty is deleted;
+//              addAssignment() / removeAssignment()  put someone on a duty
 //              or take them off, and write the History row for it;
 //              releaseFuture()  takes a deactivated member off every duty
 //              from today on.
+//      Each write also queues a notification for the person it affects
+//      (WorkloadNotifier); the controller sends them after the commit.
 //      The writes take the caller's PDO and never open a transaction: the
 //      controller (coordinator/DutiesController) opens one around a whole
 //      action, so e.g. a cover swap's remove + add happen together or not at
@@ -105,6 +113,44 @@ class DutyModel
     public function between(string $from, string $to): array
     {
         return $this->fetch('d.duty_date BETWEEN :from AND :to', ['from' => $from, 'to' => $to]);
+    }
+
+    /**
+     * $staff's duties dated $from..$to, for their own calendar (Part 2's
+     * staff timetable). The same shape as TimetableSessionModel::
+     * forStaffManager() plus the date, so the calendar can draw them next to
+     * the timetable sessions:
+     *   ['course_code' => 'CS2202', 'course_name' => 'SQL Lab Assessment',
+     *    'day_of_week' => 'fri', 'start_hour' => 9, 'duration_hours' => 1,
+     *    'session_type' => 'duty', 'date' => '2026-11-27', 'room' => 'LAB-A']
+     * course_name carries the duty's title (that is what the cell shows).
+     */
+    public function calendarFor(string $staff, string $from, string $to): array
+    {
+        $out = [];
+        foreach ($this->between($from, $to) as $d) {
+            if (!in_array($staff, $d['assigned'], true)) {
+                continue;
+            }
+            $out[] = [
+                'course_code'    => $d['course'],
+                'course_name'    => $d['duty'],
+                'day_of_week'    => strtolower((new \DateTimeImmutable($d['date']))->format('D')),   // 'Fri' -> 'fri'
+                'start_hour'     => $d['start_hour'],
+                'duration_hours' => $d['duration_hours'],
+                'session_type'   => 'duty',
+                'date'           => $d['date'],
+                'room'           => $d['room'],
+            ];
+        }
+        return $out;
+    }
+
+    /** The date of the latest duty there is ('YYYY-MM-DD'), or null if there are none. */
+    public function lastDate(): ?string
+    {
+        $date = Database::getConnection()->query("SELECT MAX(duty_date) FROM duties")->fetchColumn();
+        return $date === null || $date === false ? null : $date;
     }
 
     /** One duty by its id, in the same shape, or null if there is none. */
@@ -199,8 +245,79 @@ class DutyModel
     // ------------------------------------------------------------------
 
     /**
+     * Saves a new duty and returns it in the between()/find() shape, with
+     * nobody on it yet. $d:
+     *   ['request_id' => null or the request's id, 'requester' => 'PRM',
+     *    'course' => 'CS2201', 'title' => 'Lab Test', 'room' => 'LAB-A' or '',
+     *    'date' => '2026-12-01', 'start_hour' => 10, 'duration_hours' => 2,
+     *    'headcount' => 3, 'week_no' => 1, 'weeks' => 1]
+     * A duty added by hand has no request (request_id null, week 1 of 1).
+     * The caller has checked the values; the CHECKs in 046 (8 AM to 5 PM,
+     * not through 12-1) refuse anything that slips through.
+     */
+    public function create(PDO $pdo, array $d, string $actor): array
+    {
+        $id = Uuid::v4();
+        $pdo->prepare(
+            "INSERT INTO duties (id, request_id, requester_code, course_code, title, room_code,
+                                 duty_date, start_hour, duration_hours, headcount, week_no, weeks, created_by)
+             VALUES (:id, :request, :requester, :course, :title, :room,
+                     :date, :start, :duration, :headcount, :week_no, :weeks, :by)"
+        )->execute([
+            'id'        => $id,
+            'request'   => $d['request_id'],
+            'requester' => $d['requester'],
+            'course'    => $d['course'],
+            'title'     => $d['title'],
+            'room'      => $d['room'] === '' ? null : $d['room'],
+            'date'      => $d['date'],
+            'start'     => $d['start_hour'],
+            'duration'  => $d['duration_hours'],
+            'headcount' => $d['headcount'],
+            'week_no'   => $d['week_no'],
+            'weeks'     => $d['weeks'],
+            'by'        => $actor,
+        ]);
+
+        // Read back through the same connection, so the new row is visible
+        // inside the caller's transaction.
+        return $this->find($id);
+    }
+
+    /**
+     * Calls off an upcoming duty. Everyone on it gets a History row with
+     * how = 'cancelled' (so History shows "cancelled", never a duty that was
+     * done), then the duty is deleted; its duty_assignments rows go with it
+     * (ON DELETE CASCADE). Returns the codes of the people who were on it,
+     * so the controller can tell them.
+     */
+    public function cancel(PDO $pdo, array $duty, string $actor): array
+    {
+        foreach ($duty['assigned'] as $code) {
+            $this->logDutyEvent($duty, $code, 'cancelled', 'duty cancelled', $actor);
+            WorkloadNotifier::queue($code, 'Duty cancelled', WorkloadNotifier::dutyLine($duty), 'warning');
+        }
+        $pdo->prepare("DELETE FROM duties WHERE id = :id")->execute(['id' => $duty['id']]);
+        return $duty['assigned'];
+    }
+
+    /**
+     * The ids of $requestId's duties dated $from or later, in date order:
+     * "this and the remaining weeks" of a weekly request.
+     */
+    public function seriesFrom(string $requestId, string $from): array
+    {
+        $stmt = Database::getConnection()->prepare(
+            "SELECT id FROM duties WHERE request_id = :request AND duty_date >= :from ORDER BY duty_date"
+        );
+        $stmt->execute(['request' => $requestId, 'from' => $from]);
+        return $stmt->fetchAll(PDO::FETCH_COLUMN);
+    }
+
+    /**
      * Puts $code on $duty and writes the History row.
-     * $how: 'auto' | 'requested' | 'manual' | 'cover' | 'replacement'.
+     * $how: 'auto' | 'requested' | 'manual' | 'cover' | 'replacement'
+     * (History also gets 'removed' and 'cancelled', from the methods below).
      * The caller has already checked they are not on it: a second INSERT for
      * the same person would break the primary key (duty_id, staff_code).
      *
@@ -220,6 +337,7 @@ class DutyModel
         ]);
 
         $this->logDutyEvent($duty, $code, $how, $note, $actor);
+        WorkloadNotifier::queue($code, 'Duty assigned', WorkloadNotifier::dutyLine($duty) . ($note === '' ? '' : ' — ' . $note));
     }
 
     /**
@@ -236,6 +354,7 @@ class DutyModel
         }
 
         $this->logDutyEvent($duty, $code, 'removed', $note, $actor);
+        WorkloadNotifier::queue($code, 'Taken off a duty', WorkloadNotifier::dutyLine($duty) . ($note === '' ? '' : ' — ' . $note), 'warning');
         return true;
     }
 
