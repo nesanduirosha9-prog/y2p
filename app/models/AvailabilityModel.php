@@ -6,8 +6,8 @@ use app\core\Database;
 use PDO;
 
 // AvailabilityModel: when each junior staff member is free (Workload → Who's
-// free), and who is on leave. The Duty Scheduler (js/scheduler.js) reads both,
-// and so will the server-side allocator in Phase 3.
+// free), and who is on leave. Who's free (js/whos_free.js) draws both, and
+// the server-side allocator (DutyAllocator) decides with them.
 //
 // Reads only.
 //
@@ -15,7 +15,7 @@ use PDO;
 //                 every slot (decision D4), and this takes slots away:
 //                   timetable_sessions (005): for every course the
 //                      Coordinator put someone on, the sessions its TYPE
-//                      attends (CourseWorkloadModel::ATTENDS): Practicals ->
+//                      attends (WorkloadRules::ATTENDS): Practicals ->
 //                      its lab/practical sessions, Tutorials -> its tutorial
 //                      sessions. Everyone on the course is busy then, even
 //                      if only one of them takes a given tutorial (decided
@@ -64,7 +64,7 @@ class AvailabilityModel
         // attend (only courses whose type attends sessions at all).
         $attending = [];
         foreach ($courses as $c) {
-            $types = CourseWorkloadModel::ATTENDS[$c['type'] ?? ''] ?? null;
+            $types = WorkloadRules::ATTENDS[$c['type'] ?? ''] ?? null;
             if ($types !== null) {
                 $attending[$c['code']] = ['staff' => $c['instructors'], 'types' => $types];
             }

@@ -2,21 +2,22 @@
 
 namespace app\controllers\coordinator;
 
+use PDO;
+use app\controllers\WorkloadGuards;
 use app\core\Controller;
 use app\core\Database;
 use app\core\Request;
 use app\core\Response;
 use app\core\WorkloadPrototypeData;
-use app\models\DutyModel;
 use app\models\CourseWorkloadModel;
-use app\models\DutyRequestModel;
+use app\models\DutyModel;
 use app\models\RoomModel;
 use app\models\TermModel;
 use app\services\DutyAllocator;
+use app\services\DutyBoardState;
 use app\services\WorkloadNotifier;
-use PDO;
 
-// DutiesController (Coordinator only): the JSON writes behind Workload →
+// DutyBoardController (Coordinator only): the JSON writes behind Workload →
 // Duties: the duty board and the lecturers' requests above it.
 // js/scheduler.js calls these with fetch().
 //
@@ -24,14 +25,17 @@ use PDO;
 //                                                                duration_hours, headcount, room_code?}
 //                                                               a duty added by hand (no request behind it)
 //   POST   /workload/duties/{id}/cancel        cancel()        {scope: 'one' | 'series'}  call off an upcoming duty
-//   POST   /workload/requests/approve          approve()       {ids: […]}  turn requests into duties and fill them
-//   POST   /workload/requests/{id}/reject      reject()        {note?}     say no, with a reason
 //   POST   /workload/duties/allocate-week      allocateWeek()  {week?}  leave covers first, then fill every short duty
+//   GET    /workload/duties/{id}/candidates    candidates()    the "Add staff" list, with reasons
 //   POST   /workload/duties/{id}/fill          fill()          fill one duty
 //   POST   /workload/duties/{id}/staff         addStaff()      {staff_code}  add by hand (overrides the rules)
 //   DELETE /workload/duties/{id}/staff/{code}  removeStaff()   take someone off by hand
 //   POST   /workload/duties/{id}/cover         cover()         {staff_code}  swap them for their leave cover
 //   POST   /workload/duties/{id}/replace       replace()       {staff_code}  drop someone with a problem, pick a replacement
+//
+// Approving and rejecting requests is coordinator\DutyDecisionsController;
+// both share the board lock and the helpers in DutyResponses (one class,
+// DutiesController, until 2026-11-29).
 //
 // Every action, in this order:
 //   1. guardJson(): only the Coordinator (401 for everyone else);
@@ -48,7 +52,7 @@ use PDO;
 //      what happened ({results, removed, swaps, warnings}).
 //   7. after the commit, WorkloadNotifier::flush() tells the people
 //      affected (a rollback discards the messages instead).
-// The browser previews the same rules (scheduler.js), but this is where they
+// The page draws the server's answers (DutyBoardState), but this is where they
 // are enforced: anyone can call these URLs directly.
 //
 // A duty dated before today is history: it can't be changed (409), the
@@ -63,8 +67,38 @@ use PDO;
 // a mistake here could not change a past term either.
 // Response::json() exits, so nothing after a json() call runs; the `return`
 // after each one is only there to make that visible.
-class DutiesController extends Controller
+class DutyBoardController extends Controller
 {
+    use WorkloadGuards;
+    use DutyResponses;
+
+    /** The lock lock() takes (WorkloadGuards), and what a 409 says while another writer holds it. */
+    private const LOCK_NAME = 'staffsync_duties';
+    private const LOCK_BUSY = 'Someone else is allocating right now. Try again.';
+
+    /**
+     * GET /workload/duties/{id}/candidates: the duty's "Add staff" list:
+     * everyone, with every reason the allocator would skip them, and their
+     * duties that week (DutyBoardState::candidates()). Read only, so no lock.
+     *   {candidates: [{code, name, already, reasons: [], duties}, …]}
+     */
+    public function candidates(Request $request, Response $response, array $params = [])
+    {
+        if (!$this->guardJson($response, 'position', 'coordinator')) {
+            return;
+        }
+        $term = $this->currentTerm($response);
+        if ($term === null) {
+            return;
+        }
+        $rows = DutyBoardState::candidates($term['end'], $params['id'] ?? '', (new CourseWorkloadModel())->roster());
+        if ($rows === null) {
+            $response->json(['success' => false, 'message' => 'Duty not found.'], 404);
+            return;
+        }
+        $response->json(['success' => true, 'candidates' => $rows]);
+    }
+
     /** POST /workload/duties/{id}/fill: add the best people to one duty. */
     public function fill(Request $request, Response $response, array $params = [])
     {
@@ -386,7 +420,6 @@ class DutiesController extends Controller
         ]);
     }
 
-
     /**
      * POST /workload/duties: a duty added by hand, with no lecturer request
      * behind it. Body:
@@ -423,8 +456,11 @@ class DutiesController extends Controller
         $date = $this->text($body, 'date');
         $day  = \DateTimeImmutable::createFromFormat('!Y-m-d', $date);
         if ($day === false || $day->format('Y-m-d') !== $date
-            || DutyAllocator::weekdayKey($date) === null || $date < date('Y-m-d')) {
-            $response->json(['success' => false, 'message' => 'Pick a weekday from today on.'], 400);
+            || DutyAllocator::weekdayKey($date) === null || $date < date('Y-m-d') || $date > $term['end']) {
+            // The same window a request may ask for: a duty dated after the
+            // semester would be filed under this term but happen in the next.
+            $response->json(['success' => false, 'message' => 'Pick a weekday from today to the end of the semester ('
+                . (new \DateTimeImmutable($term['end']))->format('D j M') . ').'], 400);
             return;
         }
 
@@ -537,184 +573,11 @@ class DutiesController extends Controller
         // and their ids (for the board to drop).
         $response->json([
             'success'   => true,
+            'state'     => self::boardState(),
             'cancelled' => array_column($cancelled, 'id'),
             'snapshots' => $cancelled,
             'removed'   => $removed,
         ]);
-    }
-
-    /**
-     * POST /workload/requests/approve {ids: […]}: turns each pending request
-     * into its dated duties (one per date the sender ticked, from today on)
-     * and fills them:
-     *   1. the staff the lecturer named go on first, even if the rules would
-     *      reject them (the board then shows the problem with its usual fix);
-     *   2. the open places are filled by the allocator, one duty after
-     *      another, so each pick counts towards the next.
-     * A request that is no longer pending, or has no date left from today on,
-     * is skipped, with a message. The sender and the lecturer it is for are
-     * both told. All of it in one transaction.
-     */
-    public function approve(Request $request, Response $response)
-    {
-        if (!$this->guardJson($response, 'position', 'coordinator')) {
-            return;
-        }
-        $term = $this->currentTerm($response);
-        if ($term === null) {
-            return;
-        }
-        $ids = $request->getBody()['ids'] ?? null;
-        if (!is_array($ids) || $ids === [] || array_filter($ids, fn($id) => !is_string($id)) !== []) {
-            $response->json(['success' => false, 'message' => 'Send the ids of the requests to approve.'], 400);
-            return;
-        }
-        $this->lock($response);
-
-        // The allocator needs every week the requests run in.
-        $requests = (new DutyRequestModel())->pending();
-        $wanted   = array_values(array_filter($requests, fn($r) => in_array($r['id'], $ids, true)));
-        $from = date('Y-m-d');
-        $to   = $from;
-        foreach ($wanted as $r) {
-            foreach ($r['dates'] as $date) {
-                $from = min($from, $date);
-                $to   = max($to, $date);
-            }
-        }
-        $alloc = DutyAllocator::load($from, $to);
-
-        $model    = new DutyModel();
-        $reqModel = new DutyRequestModel();
-        $created  = [];
-        $results  = [];
-        $approved = [];
-        $skipped  = [];
-
-        $pdo = Database::getConnection();
-        $pdo->beginTransaction();
-        try {
-            foreach ($ids as $id) {
-                $req = $reqModel->lockPending($id);
-                if ($req === null) {
-                    $skipped[] = 'A request was already decided, so it was skipped.';
-                    continue;
-                }
-                // Only the dates from today to the end of the semester, on a
-                // weekday. A date that has passed while the request waited, or
-                // one after the semester (the panel refuses those; an old
-                // request may still have one), is simply not booked.
-                $semesterEnd = $term['end'];
-                $dates = array_values(array_filter($req['dates'],
-                    fn($d) => $d >= date('Y-m-d') && $d <= $semesterEnd && DutyAllocator::weekdayKey($d) !== null));
-                if ($dates === []) {
-                    $skipped[] = $req['duty'] . ' has no date left between today and the end of the semester, so it was skipped.';
-                    continue;
-                }
-                if (count($dates) < count($req['dates'])) {
-                    $skipped[] = $req['duty'] . ': ' . (count($req['dates']) - count($dates)) . ' of its dates had passed or fall after the semester, so only '
-                        . count($dates) . ' ' . (count($dates) === 1 ? 'was' : 'were') . ' booked.';
-                }
-
-                foreach ($dates as $k => $date) {
-                    $duty = $model->create($pdo, [
-                        'request_id'     => $req['id'],
-                        'requester'      => $req['requester'],
-                        'course'         => $req['course'],
-                        'title'          => $req['duty'],
-                        'room'           => $req['room'],
-                        'date'           => $date,
-                        'start_hour'     => $req['start_hour'],
-                        'duration_hours' => $req['duration_hours'],
-                        'headcount'      => $req['headcount'],
-                        'week_no'        => $k + 1,          // "date 2 of 3" on the board
-                        'weeks'          => count($dates),
-                    ], $_SESSION['staff_code']);
-                    $alloc->addDuty($duty);
-
-                    // 1. The named staff, first.
-                    foreach ($req['requested_staff'] as $code) {
-                        $model->addAssignment($pdo, $alloc->duty($duty['id']), $code, 'requested', 'named by ' . $req['requester'], $_SESSION['staff_code']);
-                        $alloc->apply($duty['id'], $code);
-                    }
-                    // 2. The open places.
-                    $result = $alloc->evaluate($alloc->duty($duty['id']));
-                    $this->addPicks($pdo, $alloc, $duty['id'], $result['picked'], 'auto', '');
-
-                    $created[] = $duty['id'];
-                    $results[] = ['duty_id' => $duty['id']] + $result;
-                }
-
-                $reqModel->markApproved($pdo, $req['id'], $_SESSION['staff_code']);
-                $approved[] = $req['id'];
-                $this->tellRequester($req, 'Duty request approved',
-                    $req['duty'] . ' · ' . $req['course'] . ': ' . count($dates) . ' dut' . (count($dates) === 1 ? 'y' : 'ies') . ' scheduled', 'success');
-            }
-            $pdo->commit();
-            WorkloadNotifier::flush();
-        } catch (\Throwable $e) {
-            $pdo->rollBack();
-            WorkloadNotifier::discard();
-            $this->saveFailed($response);
-            return;
-        }
-
-        $this->respond($response, $created, [
-            'results'  => $results,
-            'approved' => $approved,
-            'skipped'  => $skipped,
-        ]);
-    }
-
-    /**
-     * POST /workload/requests/{id}/reject {note?}: says no to a pending
-     * request. The note (up to 255 characters) is the reason the lecturer is
-     * told. 404 if the request is not pending.
-     */
-    public function reject(Request $request, Response $response, array $params = [])
-    {
-        if (!$this->guardJson($response, 'position', 'coordinator')) {
-            return;
-        }
-        $term = $this->currentTerm($response);
-        if ($term === null) {
-            return;
-        }
-        $id   = $params['id'] ?? '';
-        $note = $this->text($request->getBody(), 'note');
-        if (mb_strlen($note) > 255) {
-            $response->json(['success' => false, 'message' => 'The reason must be 255 characters or fewer.'], 400);
-            return;
-        }
-
-        $model = new DutyRequestModel();
-        $req   = $model->find($id);
-        if ($req === null || !$model->reject($id, $_SESSION['staff_code'], $note === '' ? null : $note)) {
-            $response->json(['success' => false, 'message' => 'That request is not waiting for a decision.'], 404);
-            return;
-        }
-
-        $this->tellRequester($req, 'Duty request rejected',
-            $req['duty'] . ' · ' . $req['course'] . ($note === '' ? '' : ': ' . $note), 'warning');
-        WorkloadNotifier::flush();
-
-        $response->json(['success' => true, 'rejected' => $id]);
-    }
-
-    // ------------------------------------------------------------------
-    // Helpers
-    // ------------------------------------------------------------------
-
-    /**
-     * Takes the board lock, waiting up to 5 seconds. If another allocation
-     * still holds it, answers 409 (and json() ends the request).
-     */
-    private function lock(Response $response): void
-    {
-        $got = Database::getConnection()->query("SELECT GET_LOCK('staffsync_duties', 5)")->fetchColumn();
-        if ((int) $got !== 1) {
-            $response->json(['success' => false, 'message' => 'Someone else is allocating right now. Try again.'], 409);
-        }
     }
 
     /**
@@ -737,36 +600,9 @@ class DutiesController extends Controller
     }
 
     /**
-     * The term every action works in: the current one. With no published
-     * term this answers 409 (TermModel::assertWritable()'s message) and
-     * returns null.
-     */
-    private function currentTerm(Response $response): ?array
-    {
-        $term = TermModel::current();
-        try {
-            TermModel::assertWritable($term);
-        } catch (\DomainException $e) {
-            $response->json(['success' => false, 'message' => $e->getMessage()], 409);
-            return null;
-        }
-        return $term;
-    }
-
-    /** Saves each picked person onto the duty and into the allocator's copy. */
-    private function addPicks(PDO $pdo, DutyAllocator $alloc, string $dutyId, array $picked, string $how, string $note): void
-    {
-        $model = new DutyModel();
-        foreach ($picked as $code) {
-            $model->addAssignment($pdo, $alloc->duty($dutyId), $code, $how, $note, $_SESSION['staff_code']);
-            $alloc->apply($dutyId, $code);
-        }
-    }
-
-    /**
      * Swaps $code (on leave) for $cover on one duty: off with "Sick leave —
-     * covered by MEQ", on with "covering MKO (Sick leave)". The same notes
-     * scheduler.js writes. Returns the `removed` entry for the response.
+     * covered by MEQ", on with "covering MKO (Sick leave)" (History shows
+     * them). Returns the `removed` entry for the response.
      */
     private function swapInCover(PDO $pdo, DutyAllocator $alloc, string $dutyId, string $code, string $cover): array
     {
@@ -782,30 +618,6 @@ class DutiesController extends Controller
         $alloc->apply($dutyId, $cover);
 
         return ['duty_id' => $dutyId, 'code' => $code, 'note' => $offNote];
-    }
-
-    /**
-     * The answer to every successful action: the duties it touched, fresh
-     * from the database, plus $extra. Empty lists are left out.
-     */
-    private function respond(Response $response, array $dutyIds, array $extra): void
-    {
-        $model  = new DutyModel();
-        $duties = [];
-        foreach ($dutyIds as $id) {
-            $duty = $model->find($id);
-            if ($duty !== null) {
-                $duties[] = $duty;
-            }
-        }
-
-        $out = ['success' => true, 'duties' => $duties];
-        foreach ($extra as $key => $list) {
-            if ($list !== []) {
-                $out[$key] = $list;
-            }
-        }
-        $response->json($out);
     }
 
     /** Is $code an active or inactive junior on the roster? (Any junior can be added by hand.) */
@@ -839,27 +651,5 @@ class DutiesController extends Controller
             return "Duties can't run through the 12–1 lunch break.";
         }
         return '';
-    }
-
-    /**
-     * Queues the same message for a request's sender and the lecturer it is
-     * for (once if they are the same person: the lecturer sent it).
-     */
-    private function tellRequester(array $req, string $title, string $line, string $type): void
-    {
-        foreach (array_unique([$req['requester'], $req['sent_by']]) as $code) {
-            WorkloadNotifier::queue($code, $title, $line, $type);
-        }
-    }
-
-    private function saveFailed(Response $response): void
-    {
-        $response->json(['success' => false, 'message' => 'Could not save. Nothing was changed.'], 500);
-    }
-
-    /** A trimmed string from the JSON body, or '' if it is missing or not a string. */
-    private function text(array $body, string $key): string
-    {
-        return is_string($body[$key] ?? null) ? trim($body[$key]) : '';
     }
 }

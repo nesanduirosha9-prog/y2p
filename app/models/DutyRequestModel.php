@@ -13,7 +13,7 @@ use PDO;
 // Sent from the Assign Staff panel on the staff timetable by a course's
 // lecturer, or by one of its instructors on behalf of the lecturer in charge
 // (instructor\DutyRequestsController). Decided at the top of the
-// Coordinator's Workload → Duties tab (coordinator\DutiesController).
+// Coordinator's Workload → Duties tab (coordinator\DutyDecisionsController).
 //
 //   create()       a new request with its dates and named staff
 //   pending()      every request still waiting (the Coordinator's list)
@@ -32,7 +32,7 @@ use PDO;
 // panel's "your requests", approve, reject, withdraw) only sees the CURRENT
 // term's requests, so an old term's request can never be decided. Publishing
 // a new term cancels the old term's pending ones
-// (CourseWorkloadModel::onTermPublished()). With no published term every
+// (TermWorkload::onTermPublished()). With no published term every
 // list is empty and nothing can be decided.
 class DutyRequestModel
 {

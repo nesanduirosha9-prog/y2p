@@ -8,10 +8,12 @@ use app\core\WorkloadPrototypeData;
 use app\models\AllocationLogModel;
 use app\models\AvailabilityModel;
 use app\models\CourseWorkloadModel;
+use app\models\WorkloadRules;
 use app\models\DutyModel;
 use app\models\DutyRequestModel;
 use app\models\RoomModel;
 use app\models\TermModel;
+use app\services\DutyBoardState;
 
 // WorkloadController: the department-wide workload screens.
 //
@@ -123,11 +125,8 @@ class WorkloadController extends Controller
         $roster  = $model->roster();
         $courses = $term === null ? [] : $model->courses($term);
 
-        // This week's duties, from the database. Loaded once: they count
-        // towards everyone's load (and the scheduler's). Only for the
-        // current term: "this week" is not in any other.
-        $week       = WorkloadPrototypeData::week();
-        $weekDuties = $isCurrent ? (new DutyModel())->between($week['from'], $week['to']) : [];
+        // This week (Mon-Fri), for the History tab's live changes.
+        $week = WorkloadPrototypeData::week();
 
         return $this->render('workload_distribution', [
             'title' => $copy['title'],
@@ -154,33 +153,35 @@ class WorkloadController extends Controller
             'matrixData' => [
                 'courses'     => $courses,
                 'staff'       => $roster,
-                // Semester hours (also per type) plus this week's duty count,
-                // per person: the "Workload Allocation" sheet's rows.
-                'load'        => CourseWorkloadModel::staffLoad($roster, $courses, $weekDuties),
+                // What the page draws from the load rules (each person's load
+                // and band, the median, who may not join which course):
+                // WorkloadRules::matrixState(). Every matrix write's answer
+                // carries it again, with the rows.
+                'state'       => WorkloadRules::matrixState($roster, $courses),
                 // Labels: the type dropdown (P/T/AM), the By staff view's
                 // columns, and what a course with no type shows.
-                'supportTypes' => CourseWorkloadModel::SUPPORT_TYPES,
-                'loadColumns'  => CourseWorkloadModel::LOAD_COLUMNS,
-                'notSet'       => CourseWorkloadModel::NOT_SET,
+                'supportTypes' => WorkloadRules::SUPPORT_TYPES,
+                'loadColumns'  => WorkloadRules::LOAD_COLUMNS,
+                'notSet'       => WorkloadRules::NOT_SET,
                 // The numbers inside the hour formulas. Only the Course hours
                 // drawer uses them, to preview the figures while typing; the
                 // saved figures always come back from the server.
                 'formula' => [
-                    'weeks'            => CourseWorkloadModel::SEMESTER_WEEKS,
-                    'tutorialFactor'   => CourseWorkloadModel::TUTORIAL_FACTOR,
-                    'lectureFactor'    => CourseWorkloadModel::LECTURE_FACTOR,
-                    'studentsPerBatch' => CourseWorkloadModel::STUDENTS_PER_BATCH,
-                    'hoursPerBatch'    => CourseWorkloadModel::HOURS_PER_BATCH,
+                    'weeks'            => $term['weeks'] ?? WorkloadRules::SEMESTER_WEEKS,   // the term's
+                    'tutorialFactor'   => WorkloadRules::TUTORIAL_FACTOR,
+                    'lectureFactor'    => WorkloadRules::LECTURE_FACTOR,
+                    'studentsPerBatch' => WorkloadRules::STUDENTS_PER_BATCH,
+                    'hoursPerBatch'    => WorkloadRules::HOURS_PER_BATCH,
                 ],
                 // So the page can say "Reset to default (4)".
-                'defaultTarget' => CourseWorkloadModel::DEFAULT_TARGET,
+                'defaultTarget' => WorkloadRules::DEFAULT_TARGET,
                 'canEdit'     => $canEdit,
                 // Dates course changes made on this page in the History tab
                 // (the day, and the Monday of its week).
                 'today'       => date('Y-m-d'),
                 'week'        => $week['from'],
             ],
-            'schedulerData' => $canEdit ? $this->schedulerData($term, $roster, $courses, $weekDuties) : null,
+            'schedulerData' => $canEdit ? $this->schedulerData($term, $roster, $courses) : null,
             // Everything before this week, plus this week's duties as they
             // ship. On the Coordinator's page js/scheduler.js then replaces
             // the latter live, and js/workload_matrix.js adds course edits.
@@ -203,15 +204,14 @@ class WorkloadController extends Controller
         ]);
     }
 
-    // js/scheduler.js runs the real allocation rules from CurrentViews/script.js
-    // against this payload, so the algorithm is written and testable before the
-    // backend exists — the port becomes a translation, not a design exercise.
+    // The Duties tab's payload. The allocation rules run only on the server
+    // (DutyAllocator, ported from the department's Apps Script); the page
+    // draws their answers (`state`, from DutyBoardState).
     //
     // $term (always the current one: only the Coordinator's current term has
-    // a scheduler), $roster, $courses and $weekDuties are the ones
-    // distribution() already loaded, passed in so each is queried once per
-    // page.
-    private function schedulerData(array $term, array $roster, array $courses, array $weekDuties): array
+    // a scheduler), $roster and $courses are the ones distribution() already
+    // loaded, passed in so each is queried once per page.
+    private function schedulerData(array $term, array $roster, array $courses): array
     {
         $week     = WorkloadPrototypeData::week();
         $requests = (new DutyRequestModel())->pending();
@@ -219,11 +219,9 @@ class WorkloadController extends Controller
 
         // How far ahead the board and its checks look: to the end of the
         // term (the Friday of its final week, TermModel::end()), or further
-        // if a duty or a pending request runs later than that.
-        $until = max($term['end'], $week['to'], $duties->lastDate() ?? $week['to']);
-        foreach ($requests as $r) {
-            $until = max($until, end($r['dates']) ?: $until);   // the request's last ticked date
-        }
+        // if a duty or a pending request runs later than that
+        // (DutyBoardState::range(), the same range every answer uses).
+        $until = DutyBoardState::range($term['end'], $requests)['to'];
 
         return [
             'week'         => $week,
@@ -231,15 +229,16 @@ class WorkloadController extends Controller
             // later week up to $until.
             'weeks'        => $this->weeksFrom($week['from'], $until),
             'requests'     => $requests,
+            // What the board draws from the allocation rules: each duty's
+            // problems and usable covers, each request's "Can we fill it?"
+            // (DutyBoardState, worked out with DutyAllocator). Every action's
+            // answer carries it again.
+            'state'        => DutyBoardState::forBoard($term['end']),
             // From this Monday on: the board shows today onward, but the
             // earlier days of this week still count for "fewest duties this
             // week", and later duties block those dates in the request checks.
             'duties'       => $duties->between($week['from'], $until),
             'staff'        => $roster,
-            // Semester course hours plus this week's duty count. The
-            // allocator's tie-break uses only `hours` ("fewest course hours");
-            // its "fewest duties this week" rule reads the duties themselves.
-            'load'         => CourseWorkloadModel::staffLoad($roster, $courses, $weekDuties),
             'availability' => (new AvailabilityModel())->grid($roster, $courses, $term),
             'leave'        => (new AvailabilityModel())->leaveBetween($week['from'], $until),
             'slots'        => DutyModel::SLOTS,

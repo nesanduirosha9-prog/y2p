@@ -17,7 +17,7 @@ namespace app\core;
 //   DONE in Part 1 (Workload), and deleted from this file:
 //     availability(), leave()        -> AvailabilityModel::grid() / leaveBetween()
 //     requests(), duties()           -> DutyRequestModel / DutyModel
-//     staffLoad()                    -> CourseWorkloadModel::staffLoad()
+//     staffLoad()                    -> WorkloadRules::staffLoad()
 //     allocationHistory()            -> AllocationLogModel::history()
 //     SLOTS, SLOT_HOURS, WEEKDAYS    -> DutyModel constants
 //   STILL HERE:

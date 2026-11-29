@@ -27,7 +27,7 @@
 -- transaction, because the timetable and course pages read instructors from
 -- course_staff (decision D2). course_staff has no term (yet: Part 2), so it
 -- mirrors the CURRENT term's rows only; publishing a new term empties those
--- instructor rows (CourseWorkloadModel::onTermPublished()).
+-- instructor rows (TermWorkload::onTermPublished()).
 --
 -- Removing someone DELETEs their row: this table holds only the term's
 -- current allocation. The event itself is written to allocation_log (048), which is

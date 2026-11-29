@@ -2,11 +2,14 @@
 
 namespace app\controllers\coordinator;
 
+use app\controllers\WorkloadGuards;
 use app\core\Controller;
 use app\core\Request;
 use app\core\Response;
+use app\models\AllocationWriter;
 use app\models\CourseWorkloadModel;
-use app\models\TermModel;
+use app\models\WorkloadRules;
+use app\services\AllocationSuggester;
 
 // AllocationsController (Coordinator only): the JSON writes behind the
 // Workload → Courses matrix. js/workload_matrix.js calls these with fetch().
@@ -23,6 +26,7 @@ use app\models\TermModel;
 //   DELETE /workload/staff/{code}/pause          unpause()
 //   POST   /workload/courses/{code}/copy-settings copyOne()   (Phase 8)
 //   POST   /workload/courses/copy-settings       copyAll()    (Phase 8)
+//   GET    /workload/allocations/suggestion      suggestion() "Suggest allocation" (read only)
 //
 // SEMESTER TERMS (Phase 8): every matrix write acts on the CURRENT term
 // (currentTerm()), which is also the only term whose rows the checks below
@@ -39,6 +43,10 @@ use app\models\TermModel;
 // ({course: …}), worked out by the model, so the page never has to repeat
 // the hour formulas to show the new numbers.
 //
+// Every write takes the matrix lock (lock(): GET_LOCK('staffsync_matrix'))
+// right after finding the current term, before it reads the matrix, so two
+// Coordinators never decide on the same stale numbers.
+//
 // Every method starts with guardJson(..., 'position', 'coordinator'): the
 // In-Charge sees the same matrix read-only, so they (and everyone else) get
 // a 401 here.
@@ -46,7 +54,7 @@ use app\models\TermModel;
 // The browser already checks most of these rules (blockReason() in the JS),
 // but that check is only advisory: anyone can call these URLs directly. So
 // each endpoint re-reads the matrix from the database and re-checks
-// everything itself, with the same rules (CourseWorkloadModel::blockReason()),
+// everything itself, with the same rules (WorkloadRules::blockReason()),
 // before it changes anything. Answers:
 //   400 the request itself is wrong (bad value, not a junior staff member)
 //   404 the course is not a matrix row, or the person is not on it
@@ -57,6 +65,12 @@ use app\models\TermModel;
 // after each one is only there to make that visible.
 class AllocationsController extends Controller
 {
+    use WorkloadGuards;
+
+    /** The lock lock() takes (WorkloadGuards), and what a 409 says while another writer holds it. */
+    private const LOCK_NAME = 'staffsync_matrix';
+    private const LOCK_BUSY = 'Someone else is changing the allocations right now. Try again.';
+
     /** POST /workload/allocations: put one person on one course. */
     public function assign(Request $request, Response $response)
     {
@@ -68,6 +82,7 @@ class AllocationsController extends Controller
         if ($term === null) {
             return;
         }
+        $this->lock($response);
 
         $body   = $request->getBody();
         $course = strtoupper($this->text($body, 'course_code'));
@@ -75,7 +90,7 @@ class AllocationsController extends Controller
 
         $model   = new CourseWorkloadModel();
         $courses = $model->courses($term);
-        $load    = CourseWorkloadModel::staffLoad($model->roster(), $courses, []);
+        $load    = WorkloadRules::staffLoad($model->roster(), $courses, []);
 
         $row = $this->findRow($courses, $course);
         if ($row === null) {
@@ -93,11 +108,11 @@ class AllocationsController extends Controller
             return;
         }
 
-        if (!$model->assign($course, $code, $_SESSION['staff_code'])) {
+        if (!(new AllocationWriter())->assign($course, $code, $_SESSION['staff_code'])) {
             $response->json(['success' => false, 'message' => 'Could not save.'], 500);
             return;
         }
-        $response->json(['success' => true]);
+        $response->json(['success' => true, 'matrix' => $this->matrix($term)]);
     }
 
     /** DELETE /workload/allocations/{course}/{staff}: take one person off one course. */
@@ -111,6 +126,7 @@ class AllocationsController extends Controller
         if ($term === null) {
             return;
         }
+        $this->lock($response);
 
         $course = strtoupper($params['course'] ?? '');
         $code   = strtoupper($params['staff'] ?? '');
@@ -128,11 +144,11 @@ class AllocationsController extends Controller
             return;
         }
 
-        if (!$model->unassign($course, $code, $_SESSION['staff_code'])) {
+        if (!(new AllocationWriter())->unassign($course, $code, $_SESSION['staff_code'])) {
             $response->json(['success' => false, 'message' => 'Could not save.'], 500);
             return;
         }
-        $response->json(['success' => true]);
+        $response->json(['success' => true, 'matrix' => $this->matrix($term)]);
     }
 
     /**
@@ -150,6 +166,7 @@ class AllocationsController extends Controller
         if ($term === null) {
             return;
         }
+        $this->lock($response);
 
         $body   = $request->getBody();
         $course = strtoupper($this->text($body, 'course_code'));
@@ -158,7 +175,7 @@ class AllocationsController extends Controller
 
         $model   = new CourseWorkloadModel();
         $courses = $model->courses($term);
-        $load    = CourseWorkloadModel::staffLoad($model->roster(), $courses, []);
+        $load    = WorkloadRules::staffLoad($model->roster(), $courses, []);
 
         $row = $this->findRow($courses, $course);
         if ($row === null) {
@@ -184,11 +201,11 @@ class AllocationsController extends Controller
             return;
         }
 
-        if (!$model->move($course, $from, $to, $_SESSION['staff_code'])) {
+        if (!(new AllocationWriter())->move($course, $from, $to, $_SESSION['staff_code'])) {
             $response->json(['success' => false, 'message' => 'Could not save.'], 500);
             return;
         }
-        $response->json(['success' => true]);
+        $response->json(['success' => true, 'matrix' => $this->matrix($term)]);
     }
 
     /**
@@ -207,6 +224,7 @@ class AllocationsController extends Controller
         if ($term === null) {
             return;
         }
+        $this->lock($response);
 
         $course = strtoupper($params['code'] ?? '');
         $body   = $request->getBody();
@@ -217,8 +235,8 @@ class AllocationsController extends Controller
             return;
         }
         $type = $body['type'];
-        if ($type !== null && !(is_string($type) && isset(CourseWorkloadModel::SUPPORT_TYPES[$type]))) {
-            $response->json(['success' => false, 'message' => 'Type must be one of: ' . implode(', ', CourseWorkloadModel::SUPPORT_TYPES) . '.'], 400);
+        if ($type !== null && !(is_string($type) && isset(WorkloadRules::SUPPORT_TYPES[$type]))) {
+            $response->json(['success' => false, 'message' => 'Type must be one of: ' . implode(', ', WorkloadRules::SUPPORT_TYPES) . '.'], 400);
             return;
         }
 
@@ -228,8 +246,8 @@ class AllocationsController extends Controller
             return;
         }
 
-        $model->setType($course, $type, $_SESSION['staff_code']);
-        $response->json(['success' => true, 'course' => $model->course($term, $course)]);
+        (new AllocationWriter())->setType($course, $type, $_SESSION['staff_code']);
+        $response->json(['success' => true, 'course' => $model->course($term, $course), 'matrix' => $this->matrix($term)]);
     }
 
     /**
@@ -252,6 +270,7 @@ class AllocationsController extends Controller
         if ($term === null) {
             return;
         }
+        $this->lock($response);
 
         $course = strtoupper($params['code'] ?? '');
         $body   = $request->getBody();
@@ -316,7 +335,7 @@ class AllocationsController extends Controller
             }
         }
 
-        $model->setHours($course, [
+        (new AllocationWriter())->setHours($course, [
             'lecture_hours'    => $lecture,
             'coursework_hours' => $coursework,
             'students'         => $students,
@@ -324,13 +343,13 @@ class AllocationsController extends Controller
             'tal_share'        => $tal === '' ? null : (float) $share,
         ], $_SESSION['staff_code']);
 
-        $response->json(['success' => true, 'course' => $model->course($term, $course)]);
+        $response->json(['success' => true, 'course' => $model->course($term, $course), 'matrix' => $this->matrix($term)]);
     }
 
     /**
      * PUT /workload/courses/{code}/target: how many instructors a course
      * needs. {"target": 3} sets it; {"target": null} goes back to the default
-     * (CourseWorkloadModel::DEFAULT_TARGET). Answers with the row's new target.
+     * (WorkloadRules::DEFAULT_TARGET). Answers with the row's new target.
      */
     public function setTarget(Request $request, Response $response, array $params = [])
     {
@@ -342,6 +361,7 @@ class AllocationsController extends Controller
         if ($term === null) {
             return;
         }
+        $this->lock($response);
 
         $course = strtoupper($params['code'] ?? '');
         $body   = $request->getBody();
@@ -367,17 +387,18 @@ class AllocationsController extends Controller
             return;
         }
 
-        $model->setTarget($course, $target, $_SESSION['staff_code']);
+        (new AllocationWriter())->setTarget($course, $target, $_SESSION['staff_code']);
         $response->json([
             'success'           => true,
-            'target'            => $target ?? CourseWorkloadModel::DEFAULT_TARGET,
+            'target'            => $target ?? WorkloadRules::DEFAULT_TARGET,
             'target_is_default' => $target === null,
+            'matrix'            => $this->matrix($term),
         ]);
     }
 
     /**
      * POST /workload/courses/{code}/copy-settings: "Copy settings from last
-     * time" for one course (CourseWorkloadModel::copySettings()). What the
+     * time" for one course (AllocationWriter::copySettings()). What the
      * Coordinator set the last time it ran is copied; nobody is allocated.
      * Answers with the row after the copy, the term it came from, and any
      * notes (a TAL left out).
@@ -392,6 +413,7 @@ class AllocationsController extends Controller
         if ($term === null) {
             return;
         }
+        $this->lock($response);
 
         $course = strtoupper($params['code'] ?? '');
         $model  = new CourseWorkloadModel();
@@ -406,12 +428,13 @@ class AllocationsController extends Controller
             return;
         }
 
-        $result = $model->copySettings($course, $_SESSION['staff_code']);
+        $result = (new AllocationWriter())->copySettings($course, $_SESSION['staff_code']);
         $response->json([
             'success' => true,
             'course'  => $model->course($term, $course),
             'from'    => $result['copied'][$course],
             'notes'   => $result['notes'],
+            'matrix'  => $this->matrix($term),
         ]);
     }
 
@@ -431,6 +454,7 @@ class AllocationsController extends Controller
         if ($term === null) {
             return;
         }
+        $this->lock($response);
 
         $model = new CourseWorkloadModel();
         if (array_filter(array_column($model->courses($term), 'copy_from')) === []) {
@@ -438,14 +462,36 @@ class AllocationsController extends Controller
             return;
         }
 
-        $result = $model->copySettings(null, $_SESSION['staff_code']);
+        $result = (new AllocationWriter())->copySettings(null, $_SESSION['staff_code']);
         $response->json([
             'success' => true,
             'courses' => $model->courses($term),
             'copied'  => $result['copied'],
             'nothing' => $result['nothing'],
             'notes'   => $result['notes'],
+            'matrix'  => $this->matrix($term),
         ]);
+    }
+
+    /**
+     * GET /workload/allocations/suggestion: "Suggest allocation"
+     * (AllocationSuggester::plan()): people for the courses below target,
+     * then moves that even out the load. Advice only: nothing is saved; each
+     * step the Coordinator applies is an ordinary assign or move. Read only,
+     * so no lock.
+     *   {steps: [{kind: 'fill', course, to} | {kind: 'move', course, from, to}], unfilled: [{course, missing}], untyped: [codes]}
+     */
+    public function suggestion(Request $request, Response $response)
+    {
+        if (!$this->guardJson($response, 'position', 'coordinator')) {
+            return;
+        }
+        $term = $this->currentTerm($response);
+        if ($term === null) {
+            return;
+        }
+        $model = new CourseWorkloadModel();
+        $response->json(['success' => true] + AllocationSuggester::plan($model->roster(), $model->courses($term)));
     }
 
     /** POST /workload/staff/{code}/pause: no new allocations or duties for this person for now. */
@@ -454,6 +500,7 @@ class AllocationsController extends Controller
         if (!$this->guardJson($response, 'position', 'coordinator')) {
             return;
         }
+        $this->lock($response);
 
         $code   = strtoupper($params['code'] ?? '');
         $reason = $this->text($request->getBody(), 'reason');
@@ -468,7 +515,7 @@ class AllocationsController extends Controller
             return;
         }
 
-        if (!$model->pause($code, $reason === '' ? null : $reason, $_SESSION['staff_code'])) {
+        if (!(new AllocationWriter())->pause($code, $reason === '' ? null : $reason, $_SESSION['staff_code'])) {
             $response->json(['success' => false, 'message' => $code . ' is already paused.'], 409);
             return;
         }
@@ -481,6 +528,7 @@ class AllocationsController extends Controller
         if (!$this->guardJson($response, 'position', 'coordinator')) {
             return;
         }
+        $this->lock($response);
 
         $code  = strtoupper($params['code'] ?? '');
         $model = new CourseWorkloadModel();
@@ -489,7 +537,7 @@ class AllocationsController extends Controller
             return;
         }
 
-        if (!$model->unpause($code)) {
+        if (!(new AllocationWriter())->unpause($code)) {
             $response->json(['success' => false, 'message' => $code . ' is not paused.'], 404);
             return;
         }
@@ -501,31 +549,28 @@ class AllocationsController extends Controller
     // ------------------------------------------------------------------
 
     /**
-     * The term every write here acts on: the current one. With no published
-     * term this answers 409 (TermModel::assertWritable()'s message) and
-     * returns null, and the endpoint stops.
+     * The matrix as it is now, for a write's answer: every row of $term
+     * (CourseWorkloadModel::courses()) and what the page draws from the load
+     * rules (WorkloadRules::matrixState(): each person's load and band, the
+     * median, why each person may not join each course). The page replaces
+     * its rows and state with it, so it never works these out itself.
      */
-    private function currentTerm(Response $response): ?array
+    private function matrix(array $term): ?array
     {
-        $term = TermModel::current();
+        // Worked out AFTER the change was committed and the people were
+        // told: if this fails, the change still stands, so the answer must
+        // still say so (null: the page asks for a reload); the error goes to
+        // the PHP log.
         try {
-            TermModel::assertWritable($term);
-        } catch (\DomainException $e) {
-            $response->json(['success' => false, 'message' => $e->getMessage()], 409);
+            $model   = new CourseWorkloadModel();
+            $courses = $model->courses($term);
+            return ['courses' => $courses, 'state' => WorkloadRules::matrixState($model->roster(), $courses)];
+        } catch (\Throwable $e) {
+            error_log('matrix state after a saved change: ' . $e->getMessage());
             return null;
         }
-        return $term;
     }
 
-    /**
-     * A body value as a trimmed string, or '' when it is missing or not a
-     * string (an array or number sent where text was expected), so the checks
-     * below always compare plain strings.
-     */
-    private function text(array $body, string $key): string
-    {
-        return is_string($body[$key] ?? null) ? trim($body[$key]) : '';
-    }
 
     /**
      * An hours-a-week value from the body: null stays null (the default), a
@@ -572,7 +617,7 @@ class AllocationsController extends Controller
     /** "CS2201 (Practicals)", for messages. */
     private function label(array $row): string
     {
-        return $row['code'] . ' (' . CourseWorkloadModel::typeLabel($row['type']) . ')';
+        return $row['code'] . ' (' . WorkloadRules::typeLabel($row['type']) . ')';
     }
 
     /**
@@ -588,7 +633,7 @@ class AllocationsController extends Controller
         if (in_array($person['code'], $row['instructors'], true)) {
             return $person['code'] . ' is already on ' . $this->label($row) . '.';
         }
-        $why = CourseWorkloadModel::blockReason($person, $row, CourseWorkloadModel::medianHours($load));
+        $why = WorkloadRules::blockReason($person, $row, WorkloadRules::medianHours($load));
         if ($why !== '') {
             return $person['code'] . " can't be assigned: " . lcfirst($why) . '.';
         }

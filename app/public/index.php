@@ -48,7 +48,8 @@ use app\controllers\instructor\RequestsController;
 use app\controllers\coordinator\StaffController;
 use app\controllers\coordinator\LeaveRequestsController;
 use app\controllers\coordinator\AllocationsController;
-use app\controllers\coordinator\DutiesController;
+use app\controllers\coordinator\DutyBoardController;
+use app\controllers\coordinator\DutyDecisionsController;
 use app\controllers\instructor\DutyRequestsController;
 
 use app\controllers\in_charge\AccountsController;
@@ -268,6 +269,10 @@ $router->get('/workload/scheduler', function (Request $request, Response $respon
 //   POST/DELETE /workload/staff/{code}/pause (4, literal "pause")
 //   POST /workload/courses/copy-settings (3) · /workload/courses/{code}/copy-settings
 //        (4, literal last segment): "Copy settings from last time" (Phase 8)
+// GET /workload/allocations/suggestion (3 segments, GET): no other GET under /workload/allocations.
+$router->get('/workload/allocations/suggestion', function (Request $request, Response $response) {
+    return (new AllocationsController())->suggestion($request, $response);
+});
 $router->post('/workload/allocations', function (Request $request, Response $response) {
     return (new AllocationsController())->assign($request, $response);
 });
@@ -306,19 +311,23 @@ $router->post('/workload/courses/{code}/copy-settings', function (Request $reque
 //   DELETE /workload/duties/{id}/staff/{code} (5)
 //   POST /workload/requests/approve (3) · /workload/requests/{id}/reject (4)
 $router->post('/workload/duties', function (Request $request, Response $response) {
-    return (new DutiesController())->add($request, $response);
+    return (new DutyBoardController())->add($request, $response);
+});
+// GET /workload/duties/{id}/candidates (4 segments, GET): no other GET under /workload/duties.
+$router->get('/workload/duties/{id}/candidates', function (Request $request, Response $response, array $params) {
+    return (new DutyBoardController())->candidates($request, $response, $params);
 });
 $router->post('/workload/duties/allocate-week', function (Request $request, Response $response) {
-    return (new DutiesController())->allocateWeek($request, $response);
+    return (new DutyBoardController())->allocateWeek($request, $response);
 });
 $router->post('/workload/duties/{id}/cancel', function (Request $request, Response $response, array $params) {
-    return (new DutiesController())->cancel($request, $response, $params);
+    return (new DutyBoardController())->cancel($request, $response, $params);
 });
 $router->post('/workload/requests/approve', function (Request $request, Response $response) {
-    return (new DutiesController())->approve($request, $response);
+    return (new DutyDecisionsController())->approve($request, $response);
 });
 $router->post('/workload/requests/{id}/reject', function (Request $request, Response $response, array $params) {
-    return (new DutiesController())->reject($request, $response, $params);
+    return (new DutyDecisionsController())->reject($request, $response, $params);
 });
 // Duty requests from the Assign Staff panel (academic staff: a course's
 // lecturers and instructors). GET and DELETE never meet the POSTs above, and
@@ -333,19 +342,19 @@ $router->delete('/workload/requests/{id}', function (Request $request, Response 
     return (new DutyRequestsController())->destroy($request, $response, $params);
 });
 $router->post('/workload/duties/{id}/fill', function (Request $request, Response $response, array $params) {
-    return (new DutiesController())->fill($request, $response, $params);
+    return (new DutyBoardController())->fill($request, $response, $params);
 });
 $router->post('/workload/duties/{id}/staff', function (Request $request, Response $response, array $params) {
-    return (new DutiesController())->addStaff($request, $response, $params);
+    return (new DutyBoardController())->addStaff($request, $response, $params);
 });
 $router->delete('/workload/duties/{id}/staff/{code}', function (Request $request, Response $response, array $params) {
-    return (new DutiesController())->removeStaff($request, $response, $params);
+    return (new DutyBoardController())->removeStaff($request, $response, $params);
 });
 $router->post('/workload/duties/{id}/cover', function (Request $request, Response $response, array $params) {
-    return (new DutiesController())->cover($request, $response, $params);
+    return (new DutyBoardController())->cover($request, $response, $params);
 });
 $router->post('/workload/duties/{id}/replace', function (Request $request, Response $response, array $params) {
-    return (new DutiesController())->replace($request, $response, $params);
+    return (new DutyBoardController())->replace($request, $response, $params);
 });
 
 // --- Evaluations -----------------------------------------------------------

@@ -13,16 +13,18 @@
 //   Course hours tab (set up once a semester, so its own, last, tab)
 //                   the "Course Workload" sheet: lecture and coursework hours
 //                   a week, students, the TAL/TI lecturer, the semester figures
-// Each tab has its own search and filters (state / hoursState).
+// Each tab has its own search and filters (state here; hoursState in
+// workload_hours.js).
 // Hours are per person for the whole SEMESTER. The server works them out
-// (CourseWorkloadModel::hoursFor() / talHours()) and sends them in each row
-// (c.hours, c.tal_hours); this file only adds them up. The one exception is
-// the Course hours editor's live preview (previewFigures()), which repeats
+// (WorkloadRules::hoursFor() / talHours()) and sends them in each row
+// (c.hours, c.tal_hours), and each person's load comes from the server too
+// (MSTATE). The one exception is the Course hours editor's live preview
+// (previewFigures(), in workload_hours.js), which repeats
 // the formulas so the Coordinator sees the result while typing; what is saved
 // always comes back from the server.
 //
 // What it does beyond the spreadsheet:
-//   - a staff-load drawer that recomputes the moment you assign or unassign,
+//   - a staff-load drawer redrawn from the server's answer to every assign,
 //     so the consequence of an allocation is visible while you make it;
 //   - assignment from a list sorted lightest-load-first, so the fair choice is
 //     the default choice rather than something you work out by eye;
@@ -30,20 +32,26 @@
 //     inactive staff still allocated) instead of hand-coloured red cells.
 //
 // Saving: every change goes through assign() / unassign() / move() /
-// setTarget() / setType() / saveHours(), which send it to
+// setTarget() / setType() (and, in workload_hours.js, saveHours() /
+// copyOne() / copyAll()), which send it to
 // coordinator/AllocationsController with fetch() and change the page's copy
-// of the data only AFTER the server says yes. The browser still checks
-// blockReason() first, for instant feedback, but the server re-checks
-// everything and its answer (and its message, on a refusal) is what counts.
+// of the data only AFTER the server says yes, from the matrix the server
+// sends back (applyMatrix(): every row, plus `state`). The load rules run
+// only on the server (WorkloadRules::matrixState(), since 2026-11-29): each
+// person's load and band, the median, and why someone may not join a course
+// (blockReason() below just looks the server's reason up, for instant
+// feedback); the server checks everything again and its answer (and its
+// message, on a refusal) is what counts.
 // Taking someone off a course, Apply all, and changing the type of a course
 // people are on ask "Are you sure?" first (ttConfirm(), js/confirm.js).
 // The server tells the people affected once a change is saved.
 // One row per course of the semester, so a row's id is simply its course code.
 //
-// "Suggest allocation" (suggestPlan()) first proposes people for every course
-// below its target, then moves that even out the load. It is advice worked out
-// here in the browser; each Apply is a normal assign/move, re-checked by the
-// server. Courses with no type are left out: their hours are not known yet.
+// "Suggest allocation" first proposes people for every course below its
+// target, then moves that even out the load. The server works the plan out
+// (GET /workload/allocations/suggestion, AllocationSuggester); each Apply is
+// a normal assign/move, re-checked by the server. Courses with no type are
+// left out: their hours are not known yet.
 (function () {
     const root = document.getElementById('wmPage');
     const dataEl = document.getElementById('wmData');
@@ -64,15 +72,19 @@
     const F = DATA.formula;                   // the numbers in the hour formulas (preview only)
     const DEFAULT_TARGET = DATA.defaultTarget;
 
-    // Load thresholds, in semester hours. Derived from the median so the bands
-    // stay meaningful whatever the department's size.
-    const BAND = { light: 0.6, heavy: 1.25, overload: 1.5 };
+    // What the server worked out from the load rules (WorkloadRules::
+    // matrixState()): each person's load and band, the median, and why each
+    // person may not join each course. Replaced by every write's answer.
+    let MSTATE = DATA.state;
 
     const BAND_LABEL = { over: 'Overloaded', heavy: 'Heavy', ok: 'Balanced', under: 'Under-used' };
 
     const state = { view: 'course', search: '', year: 'all', program: 'all', type: 'all', staff: null };
-    // The Course hours tab's own filters.
-    const hoursState = { search: '', year: 'all', program: 'all', type: 'all' };
+    // The feature files loaded after this one (workload_hours.js,
+    // workload_suggest.js) hook in here: render() calls every hooks.render
+    // function, and Escape tries every hooks.escape function in turn until
+    // one closes something.
+    const hooks = { render: [], escape: [] };
 
     // ---------------------------------------------------------------- helpers
     const el = id => document.getElementById(id);
@@ -109,74 +121,36 @@
     // click sends one request, not two.
     const pending = new Set();
 
-    /**
-     * Every staff member's load from the current allocations: the "Workload
-     * Allocation" sheet's rows. The same sums as CourseWorkloadModel::
-     * staffLoad(), over the hours the server put in each row:
-     *   courses  total tasks (courses they instruct + courses they lecture as TAL)
-     *   hours    total semester hours
-     *   by_type  {lectures: {hours, count}, practicals: {…}, …, not_set: {…}}
-     */
-    function computeLoad() {
+    /** Everyone's load ({code: row}), as the server worked it out: courses, hours, by_type, band. */
+    function loadByCode() {
         const load = {};
-        DATA.staff.forEach(s => {
-            const byType = {};
-            Object.keys(LOAD_COLUMNS).concat('not_set').forEach(k => { byType[k] = { hours: 0, count: 0 }; });
-            load[s.code] = { code: s.code, name: s.name, active: s.active, paused: s.paused, courses: 0, hours: 0, by_type: byType };
-        });
-
-        // One task for `code`, worth `hours`, under `column`.
-        const add = (code, column, hours) => {
-            const l = load[code];
-            if (!l) return;                     // not on the roster (e.g. a senior)
-            l.courses++;
-            l.hours += hours;
-            l.by_type[column].count++;
-            l.by_type[column].hours += hours;
-        };
-        courses.forEach(c => {
-            c.instructors.forEach(code => add(code, c.type || 'not_set', Number(c.hours) || 0));
-            if (c.tal) add(c.tal, 'lectures', Number(c.tal_hours) || 0);
-        });
-
-        // Adding decimals can leave 52.00000001; round once, like the server.
-        Object.values(load).forEach(l => { l.hours = Math.round(l.hours * 10) / 10; });
+        MSTATE.load.forEach(l => { load[l.code] = l; });
         return load;
     }
 
-    function median(nums) {
-        if (!nums.length) return 0;
-        const s = [...nums].sort((a, b) => a - b);
-        const m = Math.floor(s.length / 2);
-        return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
-    }
-
-    /** Which band a person's hours fall into, relative to the department median. */
-    function bandFor(hours, med) {
-        if (med === 0) return 'ok';
-        if (hours >= med * BAND.overload) return 'over';
-        if (hours >= med * BAND.heavy) return 'heavy';
-        if (hours <= med * BAND.light) return 'under';
-        return 'ok';
-    }
-
-    /** Median semester hours across active staff — the reference the bands are cut from. */
-    function medianLoad(load) {
-        return median(Object.values(load).filter(l => l.active).map(l => l.hours));
+    /**
+     * Why this person may not join this course, or '' if they may: the
+     * server's reason (WorkloadRules::blockReason(), in MSTATE.blocks). The
+     * one rule behind the drawer's disabled buttons and assign()'s guard.
+     */
+    function blockReason(l, c) {
+        return (MSTATE.blocks[c.code] || {})[l.code] || '';
     }
 
     /**
-     * Why this person may not take this course, or '' if they may. The one
-     * rule behind both the drawer's disabled buttons and assign()'s guard, so
-     * the two cannot disagree. The same order as CourseWorkloadModel::
-     * blockReason(). Advisory only — the server re-checks.
+     * Takes a write's answer: every row as the server has it now, and the
+     * state worked out from them. Rows are updated in place (they keep _id).
      */
-    function blockReason(l, c, med) {
-        if (!c.type) return 'Choose the course’s type first';
-        if (!l.active) return 'Inactive';
-        if (l.paused) return 'Temporarily paused';
-        if (med && l.hours + (Number(c.hours) || 0) >= med * BAND.overload) return 'Would be overloaded';
-        return '';
+    function applyMatrix(m) {
+        if (!m) {   // saved, but the server could not send the new numbers
+            toast('Saved. Reload the page to see the latest numbers.', 'warning');
+            return;
+        }
+        m.courses.forEach(fresh => {
+            const c = courses.find(x => x._id === fresh.code);
+            if (c) Object.assign(c, fresh);
+        });
+        MSTATE = m.state;
     }
 
     /** Problems with one course row, as human sentences. */
@@ -228,8 +202,8 @@
      * One staff member as a drawer row — shared by the assign drawer and the
      * load drawer. `opts.tag` is 'button' when the whole row is the action.
      */
-    function staffRow(l, med, opts) {
-        const band = bandFor(l.hours, med);
+    function staffRow(l, opts) {
+        const band = l.band;
         const tag = opts.tag || 'div';
         const type = tag === 'button' ? ' type="button"' : '';
         return `
@@ -257,21 +231,21 @@
     let loadBand = 'all';
 
     function renderLoadDrawer() {
-        const load = computeLoad();
-        const med = medianLoad(load);
+        const load = loadByCode();
+        const med = MSTATE.median;
         const q = el('wmLoadSearch').value.trim().toLowerCase();
         const all = Object.values(load);
 
         el('wmLoadSub').textContent = all.length + ' staff · median ' + hrs(med) + ' a semester';
 
         const rows = all
-            .filter(l => loadBand === 'all' || bandFor(l.hours, med) === loadBand)
+            .filter(l => loadBand === 'all' || l.band === loadBand)
             .filter(l => !q || (l.code + ' ' + l.name).toLowerCase().includes(q))
             .sort((a, b) => b.hours - a.hours || a.code.localeCompare(b.code));
 
         el('wmLoadBody').innerHTML = rows.map(l => {
             const selected = state.staff === l.code;
-            return staffRow(l, med, {
+            return staffRow(l, {
                 tag: 'button',
                 classes: 'wm-cand-pick' + (selected ? ' is-selected' : '') + (!l.active ? ' is-blocked' : ''),
                 attrs: `data-pick-staff="${esc(l.code)}" aria-pressed="${selected}"`,
@@ -318,7 +292,7 @@
     }
 
     /** View 1, the "Workload" sheet: type and instructors per course. */
-    function renderCourseView(list, load, med) {
+    function renderCourseView(list, load) {
         el('wmThead').innerHTML = `
             <tr>
                 <th style="width:120px;">Course</th>
@@ -376,69 +350,8 @@
         }).join('');
     }
 
-    /**
-     * The Course hours tab, the "Course Workload" sheet: the figures each
-     * course's hours come from. Its own table, filters and count line.
-     */
-    function renderHoursTab() {
-        const list = visibleCourses(hoursState);
-        el('wmHoursThead').innerHTML = `
-            <tr>
-                <th style="width:120px;">Course</th>
-                <th style="width:130px;">Lecturer in-charge</th>
-                <th style="width:150px;">Type</th>
-                <th class="wm-num" title="Lecture hours a week">Lecture h/wk</th>
-                <th class="wm-num" title="Lecture hours in the semester (15 weeks)">Lecture h/sem</th>
-                <th class="wm-num" title="Coursework hours a week (labs, practicals, tutorials)">Coursework h/wk</th>
-                <th class="wm-num" title="Coursework hours in the semester (15 weeks)">Coursework h/sem</th>
-                <th class="wm-num">Students</th>
-                <th class="wm-num" title="Assignment marking hours in the semester: 2 per 30 students">Marking h/sem</th>
-                <th style="width:120px;">TAL/TI (share)</th>
-                <th class="wm-num" title="The TAL/TI lecturer's semester hours: lecture + 2 h preparation, times their share">TAL h/sem</th>
-            </tr>`;
-
-        // The pencil sits next to the course code, in the first column, which
-        // stays in view while this wide table scrolls sideways.
-        el('wmHoursTbody').innerHTML = list.map(c => `
-            <tr class="wm-data-row" data-course="${esc(c._id)}">
-                <td>
-                    <span class="wm-course-edit">
-                        ${codeBadge(c.code, 'course', { title: c.name })}
-                        ${canEdit ? `<button type="button" class="wm-edit-btn" data-hours="${esc(c._id)}" title="Edit ${esc(c.code)}'s hours" aria-label="Edit ${esc(c.code)}'s hours"><i class="fa-solid fa-pen"></i></button>` : ''}
-                    </span>
-                </td>
-                <td>${lecturerBadges(c)}</td>
-                <td>
-                    <span class="wm-duty-type">${esc(typeLabel(c.type))}</span>
-                    ${c.type ? `<span class="wm-hours-note">${hrs(c.hours)} each</span>` : ''}
-                </td>
-                ${numCell(c.lecture_hours, c.lecture_hours_is_default)}
-                <td class="wm-num">${esc(c.lecture_sem)}</td>
-                ${numCell(c.coursework_hours, c.coursework_hours_is_default)}
-                <td class="wm-num">${esc(c.coursework_sem)}</td>
-                ${c.students === null
-                    ? '<td class="wm-num wm-default" title="Not entered">—</td>'
-                    : `<td class="wm-num">${esc(c.students)}</td>`}
-                <td class="wm-num">${esc(c.marking_sem)}</td>
-                <td>${c.tal
-                    ? codeBadge(c.tal, 'staff', { title: c.tal_name }) + ` <span class="wm-hours-note">${esc(c.tal_share)}</span>`
-                    : '<span class="wm-none">—</span>'}</td>
-                <td class="wm-num">${c.tal ? hrs(c.tal_hours) : '<span class="wm-none">—</span>'}</td>
-            </tr>`).join('');
-
-        el('wmHoursEmpty').hidden = list.length > 0;
-        // "Copy all from last time" (Coordinator, current term): only when
-        // some course ran before with something set (copy_from, Phase 8).
-        if (el('wmCopyAll')) el('wmCopyAll').hidden = !courses.some(c => c.copy_from);
-        const filtered = hoursState.search || hoursState.year !== 'all' || hoursState.program !== 'all' || hoursState.type !== 'all';
-        el('wmHoursClear').hidden = !filtered;
-        el('wmHoursCount').textContent = filtered
-            ? `Showing ${list.length} of ${courses.length} courses`
-            : `${courses.length} courses`;
-    }
-
     /** View 3, the "Workload Allocation" sheet: one row per person. */
-    function renderStaffView(list, load, med) {
+    function renderStaffView(list, load) {
         // Invert the visible courses into one row per staff member: the
         // courses they instruct, plus the ones they lecture as TAL.
         const byStaff = {};
@@ -469,7 +382,7 @@
 
         el('wmTbody').innerHTML = rows.map(x => {
             const l = x.load;
-            const band = bandFor(l.hours, med);
+            const band = l.band;
             const status = !l.active ? '<span class="pill pill-danger">Inactive</span>'
                 : l.paused ? '<span class="pill pill-warn">Paused</span>'
                 : band === 'over' ? '<span class="pill pill-danger">Overloaded</span>'
@@ -517,8 +430,7 @@
     }
 
     function render() {
-        const load = computeLoad();
-        const med = medianLoad(load);
+        const load = loadByCode();
         const list = visibleCourses();
 
         renderStaffFilter();
@@ -526,11 +438,11 @@
 
         let count, total, noun;
         if (state.view === 'staff') {
-            count = renderStaffView(list, load, med);
+            count = renderStaffView(list, load);
             total = Object.keys(load).length;
             noun = 'staff';
         } else {
-            renderCourseView(list, load, med);
+            renderCourseView(list, load);
             count = list.length;
             total = courses.length;
             noun = 'courses';
@@ -549,7 +461,7 @@
         }
 
         // The Course hours tab shows the same rows, so it is redrawn too.
-        renderHoursTab();
+        hooks.render.forEach(f => f());   // the Course hours tab (workload_hours.js)
     }
 
     // ------------------------------------------------------------- mutations
@@ -565,9 +477,9 @@
     function assign(courseId, code) {
         const c = courses.find(x => x._id === courseId);
         if (!c || c.instructors.includes(code)) return Promise.resolve(false);
-        const load = computeLoad();
+        const load = loadByCode();
         if (!load[code]) return Promise.resolve(false);
-        const why = blockReason(load[code], c, medianLoad(load));
+        const why = blockReason(load[code], c);
         if (why) {
             toast(code + ' can’t be assigned to ' + c.code + ': ' + why.toLowerCase(), 'warning');
             return Promise.resolve(false);
@@ -577,8 +489,8 @@
         pending.add(key);
 
         return sendJson('POST', '/workload/allocations', { course_code: c.code, staff_code: code })
-            .then(() => {
-                c.instructors.push(code);
+            .then(res => {
+                applyMatrix(res.matrix);
                 announce(c, code, 'added');
                 render();
                 toast(code + ' assigned to ' + c.code);
@@ -597,8 +509,8 @@
 
         const url = '/workload/allocations/' + encodeURIComponent(c.code) + '/' + encodeURIComponent(code);
         return sendJson('DELETE', url)
-            .then(() => {
-                c.instructors = c.instructors.filter(x => x !== code);
+            .then(res => {
+                applyMatrix(res.matrix);
                 announce(c, code, 'removed');
                 render();
                 toast(code + ' removed from ' + c.code);
@@ -620,8 +532,8 @@
         pending.add(key);
 
         return sendJson('POST', '/workload/allocations/move', { course_code: c.code, from: from, to: to })
-            .then(() => {
-                c.instructors = c.instructors.filter(x => x !== from).concat(to);
+            .then(res => {
+                applyMatrix(res.matrix);
                 announce(c, from, 'removed');
                 announce(c, to, 'added');
                 render();
@@ -646,8 +558,7 @@
 
         return sendJson('PUT', '/workload/courses/' + encodeURIComponent(c.code) + '/target', { target: target })
             .then(res => {
-                c.target = res.target;
-                c.target_is_default = res.target_is_default;
+                applyMatrix(res.matrix);
                 render();
                 toast(c.code + ' now needs ' + c.target + (c.target_is_default ? ' (the default)' : ''));
                 return true;
@@ -680,91 +591,13 @@
         return sendJson('PUT', '/workload/courses/' + encodeURIComponent(c.code) + '/type', { type: type })
             .then(res => {
                 replaceRow(c, res.course);
+                applyMatrix(res.matrix);
                 render();
                 toast(c.code + ' is now ' + typeLabel(c.type) + (c.type_is_default ? ' (from the timetable)' : ''));
                 return true;
             })
             .catch(err => { toast(err.message, 'warning'); render(); return false; })
             .finally(() => pending.delete(key));
-    }
-
-    /**
-     * Saves the Course hours editor: all five figures at once (`body` is
-     * exactly what PUT /workload/courses/{code}/hours takes; null = default).
-     * Rejects with the server's message, which the editor shows.
-     */
-    function saveHours(courseId, body) {
-        const c = courses.find(x => x._id === courseId);
-        if (!c) return Promise.reject(new Error('That course is no longer on the page.'));
-        const key = courseId + '|hours';
-        if (pending.has(key)) return Promise.reject(new Error('Still saving…'));
-        pending.add(key);
-
-        return sendJson('PUT', '/workload/courses/' + encodeURIComponent(c.code) + '/hours', body)
-            .then(res => {
-                replaceRow(c, res.course);
-                render();
-                toast(c.code + '’s hours saved');
-            })
-            .finally(() => pending.delete(key));
-    }
-
-    /**
-     * "Copy settings from last time" for one course (Phase 8): after "Are
-     * you sure?", POST /workload/courses/{code}/copy-settings. The server
-     * answers with the row as it is now, the term it copied from, and any
-     * notes (a TAL who could not be copied). Nobody is allocated.
-     */
-    function copyOne(courseId) {
-        const c = courses.find(x => x._id === courseId);
-        if (!c || !c.copy_from) return Promise.resolve(false);
-        const key = courseId + '|copy';
-        if (pending.has(key)) return Promise.resolve(false);
-        return ttConfirm(c.code + '’s type, target, weekly hours, students and TAL will be replaced by what was set in ' +
-                         c.copy_from + '. Nobody is allocated or removed.',
-                         { title: 'Copy ' + c.code + ' from ' + c.copy_from + '?', confirmText: 'Copy' })
-            .then(ok => {
-                if (!ok) return false;
-                pending.add(key);
-                return sendJson('POST', '/workload/courses/' + encodeURIComponent(c.code) + '/copy-settings')
-                    .then(res => {
-                        replaceRow(c, res.course);
-                        render();
-                        toast(c.code + ': settings copied from ' + res.from);
-                        res.notes.forEach(n => toast(n, 'warning'));
-                        return true;
-                    })
-                    .catch(err => { toast(err.message, 'warning'); return false; })
-                    .finally(() => pending.delete(key));
-            });
-    }
-
-    /** The same for every course of the term, in one go (POST /workload/courses/copy-settings). */
-    function copyAll() {
-        const key = 'all|copy';
-        if (pending.has(key)) return Promise.resolve(false);
-        const n = courses.filter(c => c.copy_from).length;
-        return ttConfirm('The settings of ' + n + ' course' + (n === 1 ? '' : 's') + ' will be replaced by what was set the last time each one ran ' +
-                         '(type, target, weekly hours, students and TAL). Nobody is allocated or removed.',
-                         { title: 'Copy all from last time?', confirmText: 'Copy all' })
-            .then(ok => {
-                if (!ok) return false;
-                pending.add(key);
-                return sendJson('POST', '/workload/courses/copy-settings')
-                    .then(res => {
-                        res.courses.forEach(fresh => {
-                            const c = courses.find(x => x.code === fresh.code);
-                            if (c) replaceRow(c, fresh);
-                        });
-                        render();
-                        const copied = Object.keys(res.copied).length;
-                        toast('Settings copied for ' + copied + ' course' + (copied === 1 ? '' : 's') + '.');
-                        res.notes.forEach(n => toast(n, 'warning'));
-                        return true;
-                    })
-                    .catch(err => { toast(err.message, 'warning'); return false; })
-                    .finally(() => pending.delete(key));
-            });
     }
 
     /**
@@ -852,8 +685,7 @@
     function renderDrawer() {
         if (!drawerCourse) return;
         const c = drawerCourse;
-        const load = computeLoad();
-        const med = medianLoad(load);
+        const load = loadByCode();
         const q = el('wmDrawerSearch').value.trim().toLowerCase();
 
         el('wmDrawerSub').textContent = typeLabel(c.type) + ' · ' +
@@ -869,8 +701,8 @@
             const already = c.instructors.includes(l.code);
             // Someone already on the course can always be removed, even if
             // they would now be blocked from joining it.
-            const reason = already ? '' : blockReason(l, c, med);
-            return staffRow(l, med, {
+            const reason = already ? '' : blockReason(l, c);
+            return staffRow(l, {
                 classes: (already ? 'is-assigned' : '') + (reason ? ' is-blocked' : ''),
                 reason: reason,
                 action: already
@@ -897,265 +729,6 @@
             ${c.target_is_default
                 ? `<span class="wm-target-default">the default (${esc(DEFAULT_TARGET)})</span>`
                 : `<button type="button" class="wm-cand-btn is-remove" data-target-reset>Reset to default (${esc(DEFAULT_TARGET)})</button>`}`;
-    }
-
-    // ------------------------------------------------------ suggest allocation
-    // Two passes over a COPY of the current load (the "projected" load), so
-    // every suggestion already counts the ones before it:
-    //
-    //  1. Fill gaps. Round by round, every course below its target gets one
-    //     more person, the course missing the most going first. The person is
-    //     the one with the lowest projected hours who may join: active, not
-    //     paused, not already on it, and not overloaded once they take it
-    //     (blockReason(), the rule the server enforces too). Only courses
-    //     with a type take part: without one, their hours are unknown, so
-    //     they are listed as "set a type first" instead. Rounds stop when
-    //     every course is full or nobody can be added any more; a course still
-    //     short is reported with the reason.
-    //  2. Even out. Then, while someone is heavy or overloaded, one of their
-    //     courses is handed to the lightest person who may take it (same
-    //     blockReason() check) and who stays out of the heavy band afterwards,
-    //     but only if that narrows the gap: the taker must end up below where
-    //     the giver was. Each such move makes the loads strictly more even, so
-    //     the loop always ends; it stops at 6 moves anyway. Bands and loads
-    //     are recomputed after every move, so nobody is suggested again once
-    //     they are no longer the lightest.
-    //     (The taker does NOT have to be "under-used": once the gaps are
-    //     filled the median rises and often nobody is, while someone can still
-    //     be carrying far more than everyone else.)
-    //
-    // Nothing here saves anything: each suggestion's Apply calls assign() or
-    // move(), and the server re-checks it.
-    let plan = { steps: [], unfilled: [], untyped: [] };
-
-    function suggestPlan() {
-        const proj = {};                       // code -> projected load entry
-        Object.values(computeLoad()).forEach(l => { proj[l.code] = Object.assign({}, l); });
-        const onCourse = {};                   // course id -> Set of codes, projected
-        courses.forEach(c => { onCourse[c._id] = new Set(c.instructors); });
-
-        const steps = [];
-        const missing = c => c.target - onCourse[c._id].size;
-
-        // 1. Fill gaps, one place per course per round.
-        let addedThisRound = true;
-        while (addedThisRound) {
-            addedThisRound = false;
-            const short = courses
-                .filter(c => c.type && missing(c) > 0)
-                .sort((a, b) => missing(b) - missing(a) || a.code.localeCompare(b.code));
-            short.forEach(c => {
-                const med = medianLoad(proj);
-                const pick = Object.values(proj)
-                    .filter(l => !onCourse[c._id].has(l.code) && blockReason(l, c, med) === '')
-                    .sort((a, b) => a.hours - b.hours || a.code.localeCompare(b.code))[0];
-                if (!pick) return;
-                steps.push({ kind: 'fill', course: c._id, to: pick.code });
-                onCourse[c._id].add(pick.code);
-                pick.hours += c.hours;
-                pick.courses++;
-                addedThisRound = true;
-            });
-        }
-        const unfilled = courses
-            .filter(c => c.type && missing(c) > 0)
-            .map(c => ({ course: c._id, missing: missing(c) }));
-        const untyped = courses
-            .filter(c => !c.type && missing(c) > 0)
-            .map(c => c._id);
-
-        // 2. Even out.
-        for (let moves = 0; moves < 6; moves++) {
-            const med = medianLoad(proj);
-            const usable = Object.values(proj).filter(l => l.active && !l.paused);
-            const heavy = usable
-                .filter(l => ['over', 'heavy'].includes(bandFor(l.hours, med)))
-                .sort((a, b) => b.hours - a.hours || a.code.localeCompare(b.code));
-            let found = null;
-            for (const from of heavy) {
-                // Only a course they are really on today (not one a fill just
-                // suggested), so the move can be applied as it stands.
-                const theirs = courses.filter(c => c.type && c.instructors.includes(from.code) && onCourse[c._id].has(from.code));
-                for (const c of theirs) {
-                    const to = usable
-                        .filter(l => !onCourse[c._id].has(l.code) && blockReason(l, c, med) === '' &&
-                            !['over', 'heavy'].includes(bandFor(l.hours + c.hours, med)) &&
-                            l.hours + c.hours < from.hours)
-                        .sort((a, b) => a.hours - b.hours || a.code.localeCompare(b.code))[0];
-                    if (to) { found = { c, from, to }; break; }
-                }
-                if (found) break;
-            }
-            if (!found) break;
-            steps.push({ kind: 'move', course: found.c._id, from: found.from.code, to: found.to.code });
-            onCourse[found.c._id].delete(found.from.code);
-            onCourse[found.c._id].add(found.to.code);
-            found.from.hours -= found.c.hours;
-            found.to.hours += found.c.hours;
-        }
-
-        return { steps, unfilled, untyped };
-    }
-
-    /** Draws the suggestions into the drawer, with one Apply per step. */
-    function renderSuggestions() {
-        plan = suggestPlan();
-        const byId = id => courses.find(c => c._id === id);
-        const row = (st, i) => {
-            const c = byId(st.course);
-            const who = st.kind === 'fill'
-                ? `<i class="fa-solid fa-plus"></i> ${codeBadge(st.to, 'staff', { title: (staffByCode[st.to] || {}).name })}`
-                : `${codeBadge(st.from, 'staff', { title: (staffByCode[st.from] || {}).name })}
-                   <i class="fa-solid fa-arrow-right"></i>
-                   ${codeBadge(st.to, 'staff', { title: (staffByCode[st.to] || {}).name })}`;
-            return `
-                <div class="wm-balance-row">
-                    <div class="wm-balance-course">
-                        ${codeBadge(c.code, 'course', { title: c.name })}
-                        <span class="wm-balance-type">${esc(typeLabel(c.type))} · ${hrs(c.hours)}</span>
-                    </div>
-                    <div class="wm-balance-move">${who}</div>
-                    <button type="button" class="btn-secondary-sm" data-apply-step="${i}">Apply</button>
-                </div>`;
-        };
-
-        const fills = plan.steps.map((st, i) => [st, i]).filter(([st]) => st.kind === 'fill');
-        const moves = plan.steps.map((st, i) => [st, i]).filter(([st]) => st.kind === 'move');
-        const notes = plan.unfilled.map(u => {
-            const c = byId(u.course);
-            return `<p class="wm-balance-note">${esc(c.code)} still needs ${esc(u.missing)} more: everyone left is already on it, paused, inactive, or would be overloaded.</p>`;
-        }).join('') + (plan.untyped.length
-            ? `<p class="wm-balance-note">Set a type first: ${plan.untyped.map(id => esc(byId(id).code)).join(', ')}. Without one, their hours are not known, so nobody is suggested.</p>`
-            : '');
-
-        el('wmBalanceBody').innerHTML = (plan.steps.length || notes) ? `
-            <p class="wm-balance-intro">Nothing is saved until you press Apply. Each one is checked again by the server.</p>
-            ${fills.length || notes ? `<p class="wm-balance-section">Fill gaps · ${fills.length}</p>` : ''}
-            ${fills.map(([st, i]) => row(st, i)).join('')}
-            ${notes}
-            ${moves.length ? `<p class="wm-balance-section">Even out · ${moves.length}</p>` : ''}
-            ${moves.map(([st, i]) => row(st, i)).join('')}
-        ` : '<p class="dir-empty">Every course has its target and the load is even — nothing to suggest.</p>';
-
-        el('wmBalanceApplyAll').hidden = plan.steps.length === 0;
-        el('wmBalanceApplyAll').disabled = false;
-    }
-
-    /** Applies one suggestion through the normal mutations. Resolves true if saved. */
-    function applyStep(st) {
-        return st.kind === 'fill' ? assign(st.course, st.to) : move(st.course, st.from, st.to);
-    }
-
-    // --------------------------------------------------- course hours editor
-    // The "Course Workload" figures for one course, in a side drawer
-    // (Coordinator only; the markup is only on the page when canEdit). An
-    // EMPTY box means "use the default": the timetable's hours, or students
-    // not entered. The preview under the form repeats the server's formulas
-    // with DATA.formula's numbers, so the result shows while typing; Save
-    // sends the five values and the row is redrawn from the server's answer.
-    let hoursCourse = null;
-
-    /**
-     * The semester figures for row `r`. The SAME formulas as
-     * CourseWorkloadModel::hoursFor() / talHours() / markingHours(), used
-     * only for this preview: the saved numbers always come from the server.
-     */
-    function previewFigures(r) {
-        const round1 = n => Math.round(n * 10) / 10;
-        const marking = Math.round((r.students || 0) / F.studentsPerBatch * F.hoursPerBatch);
-        const each = {
-            practicals:         F.weeks * r.coursework_hours,
-            tutorials:          F.weeks * r.coursework_hours * F.tutorialFactor,
-            assignment_marking: marking,
-            coord_lecture:      F.weeks * r.lecture_hours,
-            coord_projects:     F.weeks * r.lecture_hours,
-        }[r.type];
-        return {
-            lecture_sem:    round1(F.weeks * r.lecture_hours),
-            coursework_sem: round1(F.weeks * r.coursework_hours),
-            marking_sem:    marking,
-            hours:          each === undefined ? 0 : round1(each),
-            tal_hours:      r.tal && r.tal_share ? round1(F.weeks * r.lecture_hours * F.lectureFactor * r.tal_share) : 0,
-        };
-    }
-
-    /** A box's value: null when it is empty, else the number in it (NaN if it is not one). */
-    function boxValue(id) {
-        const v = el(id).value.trim();
-        return v === '' ? null : Number(v);
-    }
-
-    function openHours(courseId) {
-        const c = courses.find(x => x._id === courseId);
-        if (!c) return;
-        hoursCourse = c;
-        el('wmHoursSub').textContent = c.code + ' — ' + c.name + ' · ' + typeLabel(c.type);
-
-        // A box shows the saved value, or stays empty when the default applies.
-        el('wmHoursLecture').value = c.lecture_hours_is_default ? '' : c.lecture_hours;
-        el('wmHoursCoursework').value = c.coursework_hours_is_default ? '' : c.coursework_hours;
-        el('wmHoursStudents').value = c.students === null ? '' : c.students;
-        el('wmHoursLecture').placeholder = String(c.timetable_lecture_hours);
-        el('wmHoursCoursework').placeholder = String(c.timetable_coursework_hours);
-        el('wmHoursLectureHint').textContent = 'Leave empty to use the timetable: ' + hrs(c.timetable_lecture_hours) + ' a week.';
-        el('wmHoursCourseworkHint').textContent = 'Labs, practicals and tutorials. Leave empty to use the timetable: ' +
-            hrs(c.timetable_coursework_hours) + ' a week.';
-
-        // TAL: "None", then every active junior. The current TAL stays listed
-        // even if they are no longer active, so the form shows what is saved.
-        const people = DATA.staff.filter(s => s.active || s.code === c.tal);
-        el('wmHoursTal').innerHTML = '<option value="">None</option>' + people.map(s =>
-            `<option value="${esc(s.code)}"${s.code === c.tal ? ' selected' : ''}>${esc(s.code + ' — ' + s.name)}${s.paused ? ' (paused)' : ''}</option>`).join('');
-        el('wmHoursShare').value = c.tal_share === null ? '' : c.tal_share;
-
-        // "Copy from <last time>" at the top, when this course has it (Phase 8).
-        el('wmHoursCopyRow').hidden = !c.copy_from;
-        el('wmHoursCopyFrom').textContent = c.copy_from || '';
-
-        el('wmHoursError').hidden = true;
-        renderHoursPreview();
-        el('wmHoursModal').hidden = false;
-        el('wmHoursLecture').focus();
-    }
-
-    function closeHours() {
-        el('wmHoursModal').hidden = true;
-        hoursCourse = null;
-    }
-
-    /** Redraws the preview from what is in the boxes right now. */
-    function renderHoursPreview() {
-        const c = hoursCourse;
-        if (!c) return;
-        const tal = el('wmHoursTal').value;
-        el('wmHoursShareRow').hidden = tal === '';
-
-        const lecture = boxValue('wmHoursLecture');
-        const coursework = boxValue('wmHoursCoursework');
-        const r = {
-            type: c.type,
-            lecture_hours: lecture === null ? c.timetable_lecture_hours : lecture,
-            coursework_hours: coursework === null ? c.timetable_coursework_hours : coursework,
-            students: boxValue('wmHoursStudents'),
-            tal: tal,
-            tal_share: tal === '' ? null : boxValue('wmHoursShare'),
-        };
-        const numbers = [r.lecture_hours, r.coursework_hours, r.students, r.tal_share];
-        if (numbers.some(n => n !== null && !Number.isFinite(n))) {
-            el('wmHoursPreview').innerHTML = '<p class="wm-hours-hint">Fix the numbers above to see the result.</p>';
-            return;
-        }
-
-        const f = previewFigures(r);
-        el('wmHoursPreview').innerHTML = `
-            <p class="wm-hours-preview-title">This semester (${esc(F.weeks)} weeks)</p>
-            <dl>
-                <dt>Lecture hours</dt><dd>${hrs(f.lecture_sem)}</dd>
-                <dt>Coursework hours</dt><dd>${hrs(f.coursework_sem)}</dd>
-                <dt>Marking hours</dt><dd>${hrs(f.marking_sem)}</dd>
-                <dt>Each instructor (${esc(typeLabel(c.type))})</dt><dd>${c.type ? hrs(f.hours) : '—'}</dd>
-                ${tal ? `<dt>${esc(tal)} as TAL/TI</dt><dd>${hrs(f.tal_hours)}</dd>` : ''}
-            </dl>`;
     }
 
     // ----------------------------------------------------------------- wiring
@@ -1210,24 +783,6 @@
         }
         const add = e.target.closest('[data-add]');
         if (add) openDrawer(add.dataset.add);
-    });
-
-    // Course hours tab: its filters, and the pencil that opens the editor.
-    el('wmHoursTbody').addEventListener('click', e => {
-        const edit = e.target.closest('[data-hours]');
-        if (edit) openHours(edit.dataset.hours);
-    });
-    el('wmHoursSearch').addEventListener('input', e => { hoursState.search = e.target.value; renderHoursTab(); });
-    el('wmHoursYear').addEventListener('change', e => { hoursState.year = e.target.value; renderHoursTab(); });
-    el('wmHoursProgram').addEventListener('change', e => { hoursState.program = e.target.value; renderHoursTab(); });
-    el('wmHoursType').addEventListener('change', e => { hoursState.type = e.target.value; renderHoursTab(); });
-    el('wmHoursClear').addEventListener('click', () => {
-        Object.assign(hoursState, { search: '', year: 'all', program: 'all', type: 'all' });
-        el('wmHoursSearch').value = '';
-        el('wmHoursYear').value = 'all';
-        el('wmHoursProgram').value = 'all';
-        el('wmHoursType').value = 'all';
-        renderHoursTab();
     });
 
     // The Type dropdown in the By course view saves as soon as it changes.
@@ -1285,110 +840,37 @@
         if (e.key === 'Enter' && e.target.id === 'wmTargetInput' && drawerCourse) { e.preventDefault(); saveTarget(); }
     });
 
-    const balanceBtn = el('wmBalanceBtn');
-    if (balanceBtn) {
-        balanceBtn.addEventListener('click', () => { renderSuggestions(); el('wmBalanceModal').hidden = false; });
-        el('wmBalanceClose').addEventListener('click', () => { el('wmBalanceModal').hidden = true; });
-        el('wmBalanceDismiss').addEventListener('click', () => { el('wmBalanceModal').hidden = true; });
-        el('wmBalanceModal').addEventListener('click', e => {
-            if (e.target === el('wmBalanceModal')) el('wmBalanceModal').hidden = true;
-        });
-
-        // One suggestion's Apply: the button says "Applied" only once saved.
-        el('wmBalanceBody').addEventListener('click', e => {
-            const btn = e.target.closest('[data-apply-step]');
-            if (!btn) return;
-            const st = plan.steps[Number(btn.dataset.applyStep)];
-            if (!st || st.done) return;
-            btn.disabled = true;
-            applyStep(st).then(saved => {
-                if (saved) { st.done = true; btn.outerHTML = '<span class="pill pill-active">Applied</span>'; }
-                else btn.disabled = false;
-            });
-        });
-
-        // Apply all: one step after another (each waits for the server), and
-        // stop at the first refusal so nothing is applied on a stale plan.
-        // Then work the suggestions out again from what was really saved.
-        el('wmBalanceApplyAll').addEventListener('click', () => {
-            const todo = plan.steps.filter(st => !st.done);
-            const moves = todo.filter(st => st.kind === 'move').length;
-            ttConfirm('Apply all ' + todo.length + ' suggestions' + (moves ? ', including ' + moves + ' move' + (moves === 1 ? '' : 's') + ' that take someone off a course' : '') +
-                    '? Everyone affected is told.',
-                { title: 'Apply all suggestions?', confirmText: 'Apply all' })
-                .then(ok => { if (ok) applyAll(todo); });
-        });
-
-        function applyAll(todo) {
-            const btn = el('wmBalanceApplyAll');
-            btn.disabled = true;
-            let applied = 0;
-            todo.reduce(
-                (chain, st) => chain.then(ok => ok ? applyStep(st).then(saved => { if (saved) applied++; return saved; }) : false),
-                Promise.resolve(true)
-            ).then(allSaved => {
-                toast(allSaved ? 'Applied all ' + applied + ' suggestions.' : 'Applied ' + applied + ' of ' + todo.length + '; stopped at the first refusal.', allSaved ? 'success' : 'warning');
-                renderSuggestions();
-            });
-        }
-    }
-
-    // Course hours editor (on the page only for the Coordinator).
-    const hoursModal = el('wmHoursModal');
-    if (hoursModal) {
-        el('wmHoursForm').addEventListener('input', renderHoursPreview);
-        el('wmHoursClose').addEventListener('click', closeHours);
-        el('wmHoursCancel').addEventListener('click', closeHours);
-        hoursModal.addEventListener('click', e => { if (e.target === hoursModal) closeHours(); });
-
-        // Copy from last time: close the editor (the copy replaces what it
-        // shows), then ask and copy. The table redraws from the server's row.
-        el('wmHoursCopy').addEventListener('click', () => {
-            const id = hoursCourse && hoursCourse._id;
-            closeHours();
-            if (id) copyOne(id);
-        });
-        el('wmCopyAll').addEventListener('click', () => copyAll());
-
-        // Save (or Enter in a box): send all five values. An empty box is
-        // sent as null (the default). The server checks every value; its
-        // message is shown in the form and nothing changes on the page.
-        el('wmHoursForm').addEventListener('submit', e => {
-            e.preventDefault();
-            if (!hoursCourse) return;
-            const tal = el('wmHoursTal').value;
-            const body = {
-                lecture_hours:    boxValue('wmHoursLecture'),
-                coursework_hours: boxValue('wmHoursCoursework'),
-                students:         boxValue('wmHoursStudents'),
-                tal_code:         tal === '' ? null : tal,
-                tal_share:        tal === '' ? null : boxValue('wmHoursShare'),
-            };
-            // NaN would turn into null in JSON (silently "use the default"),
-            // so a box that is not a number stops here.
-            if (Object.values(body).some(v => typeof v === 'number' && !Number.isFinite(v))) {
-                el('wmHoursError').textContent = 'Enter numbers only, or leave a box empty for the default.';
-                el('wmHoursError').hidden = false;
-                return;
-            }
-            el('wmHoursSave').disabled = true;
-            el('wmHoursError').hidden = true;
-            saveHours(hoursCourse._id, body)
-                .then(closeHours)
-                .catch(err => {
-                    el('wmHoursError').textContent = err.message;
-                    el('wmHoursError').hidden = false;
-                })
-                .finally(() => { el('wmHoursSave').disabled = false; });
-        });
-    }
-
     document.addEventListener('keydown', e => {
         if (e.key !== 'Escape') return;
         if (openDrawerId !== null) closeDrawers();
-        else if (hoursModal && !hoursModal.hidden) closeHours();
-        else if (balanceBtn && !el('wmBalanceModal').hidden) el('wmBalanceModal').hidden = true;
+        else hooks.escape.some(f => f());   // the hours editor (workload_hours.js), then Suggest allocation (workload_suggest.js)
     });
+
+    // What the feature files share (window.WorkloadMatrix): the page's rows,
+    // the helpers and the writes, and the hooks above. Split 2026-11-29.
+    window.WorkloadMatrix = {
+        DATA,
+        F,
+        applyMatrix,
+        assign,
+        canEdit,
+        courses,
+        el,
+        esc,
+        hrs,
+        lecturerBadges,
+        move,
+        numCell,
+        pending,
+        render,
+        replaceRow,
+        sendJson,
+        staffByCode,
+        toast,
+        typeLabel,
+        visibleCourses,
+        hooks,
+    };
 
     render();
 })();

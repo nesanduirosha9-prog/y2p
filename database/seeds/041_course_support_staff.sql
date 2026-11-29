@@ -2,7 +2,7 @@
 -- matrix (the spreadsheet's Instructor 1..8 columns). Every semester-1
 -- course is a row; its type and hours are seed 040's settings, else the
 -- timetable (seed 016). What each person on a row earns for the semester
--- (CourseWorkloadModel::hoursFor()):
+-- (WorkloadRules::hoursFor()):
 --
 --   CS1101 Practicals 3 h/wk -> 45 h · CS1102 Coordination (Lecture) 2 h -> 30 h
 --   CS1103 Tutorials 1 h -> 30 h     · CS2201 Practicals 2 h -> 30 h

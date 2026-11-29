@@ -15,16 +15,19 @@
 // Reject asks for the reason).
 //
 // Renders from the #schedData payload that WorkloadController::distribution()
-// emits. The allocation rules also run here in the browser, for the instant
-// previews ("Can we fill it?", the swap list); every change is then saved by
-// the server (coordinator\DutiesController), which runs the same rules
-// again (DutyAllocator) and has the final word. Which tab is
-// showing is decided by workload_hub.js, which announces it with `hub:tab`.
+// emits. Since 2026-11-29 the allocation rules run ONLY on the server
+// (app/services/DutyAllocator.php): the page draws what the server worked out
+// (DutyBoardState: `state` = each duty's problems and usable covers, each
+// request's "Can we fill it?"), the "Add staff" list comes from
+// GET /workload/duties/{id}/candidates, and every change is saved by the
+// server (coordinator\DutyBoardController / DutyDecisionsController), whose
+// answer carries the fresh `state`. Which tab is showing is decided by
+// workload_hub.js, which announces it with `hub:tab`.
 //
 // ─────────────────────────────────────────────────────────────────────────────
 // THE ALLOCATOR
 //
-// evaluate() below (and DutyAllocator::evaluate() on the server) is a faithful
+// DutyAllocator::evaluate() on the server (app/services/DutyAllocator.php) is a faithful
 // port of assignLowestWorkloadForWeek() in CurrentViews/script.js, the Apps
 // Script the department runs today. Same rules, same order:
 //
@@ -42,15 +45,14 @@
 // they named on their leave application (instructor/leave.php) is swapped in,
 // provided the cover passes the same checks.
 //
-// WHERE THE RULES RUN: the server decides. Every board action (Fill,
+// WHERE THE RULES RUN: only on the server. Every board action (Fill,
 // Auto-allocate week, Use cover, Replace, add / remove by hand) is a fetch()
-// to coordinator/DutiesController, which applies the same rules in PHP
+// to coordinator/DutyBoardController, which applies the rules in PHP
 // (app/services/DutyAllocator.php) and saves the result. The page changes
-// only after the server says yes, from the duties it sends back
-// (applyServer()). The rules in this file — evaluate(), reasonsAgainst(),
-// dutyProblems(), dutyState(), checkRequest() — are PREVIEWS: they draw the
-// board's warnings, the picker's reasons and the Requests tab's "Can we fill
-// it?" verdict, and agree with the server by design.
+// only after the server says yes, from the duties and the `state` it sends
+// back (applyServer()). The board's warnings, the "Add staff" reasons and the
+// Requests tab's "Can we fill it?" verdict are the server's answers, drawn
+// as they come (dutyState(), showSwap(); checkRequest() in duty_requests.js).
 //
 // Duties dated before today are not on the board (the server refuses to
 // change them too). The server tells the people affected by every saved
@@ -71,21 +73,21 @@
     const staffByCode = {};
     DATA.staff.forEach(s => { staffByCode[s.code] = s; });
 
-    const baseLoad = {};
-    DATA.load.forEach(l => { baseLoad[l.code] = l; });
-
-    // Working state. duties/requests are mutated as you approve and allocate.
+    // Working state. duties are replaced as you approve and allocate.
     // `via` records how each person got onto a duty ({ how, note }), and
     // `removed` everyone taken off one — the History tab reads both.
     // The server sends each person's real `via`; 'auto' is only a fallback.
     let duties = DATA.duties.map(freshDuty);
     const removed = [];                             // { duty, code, note }
-    let requests = DATA.requests.map(r => Object.assign({}, r));
+    // What the server worked out from the rules (DutyBoardState): replaced
+    // by the `state` of every answer, so it always matches the board.
+    let STATE = DATA.state;
+    // The feature files loaded after this one (duty_requests.js,
+    // whos_free.js) hook in here: render() calls hooks.requests and (on the
+    // Who's free tab) hooks.availability; Escape tries hooks.escape first.
+    const hooks = { requests: [], availability: [], escape: [] };
     let view = 'duties';
     let weekIndex = 0;                              // which of DATA.weeks the board shows
-    let availDay = 'mon';
-    let availStaff = null;                          // Who's free: one person's week, or everyone
-    const selected = new Set();
 
     /** A copy of a server duty that the page can change safely. */
     function freshDuty(d) {
@@ -156,6 +158,8 @@
      * its removals are kept for History. Returns its results for the modal.
      */
     function applyServer(data) {
+        if (data.state) STATE = data.state;
+        else if ('state' in data) ttToast.warning('Saved. Reload the page to see the latest warnings.');   // null: the server could not work it out
         (data.duties || []).forEach(nd => {
             const i = duties.findIndex(d => d.id === nd.id);
             if (i >= 0) duties[i] = freshDuty(nd); else duties.push(freshDuty(nd));
@@ -200,7 +204,7 @@
         return k ? WEEKDAYS[k] : '—';
     }
 
-    /** Local date → ISO, from local parts (see isoForDay for why not toISOString). */
+    /** Local date → ISO, from local parts (see isoForDay() in whos_free.js for why not toISOString). */
     function toIso(d) {
         return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' +
             String(d.getDate()).padStart(2, '0');
@@ -212,24 +216,6 @@
         return toIso(d);
     }
 
-    /** Monday of the week `iso` falls in. */
-    function weekOf(iso) {
-        const d = new Date(iso + 'T00:00:00');
-        d.setDate(d.getDate() - (d.getDay() + 6) % 7);
-        return toIso(d);
-    }
-
-
-    /** Every date a request runs on: its first date, then weekly for `weeks` weeks. */
-    /**
-     * Every date a request runs on: the dates its sender ticked (r.dates).
-     * (A request without that list falls back to "first date, weekly for
-     * `weeks` weeks".)
-     */
-    function occurrences(r) {
-        if (r.dates && r.dates.length) return r.dates.slice();
-        return Array.from({ length: Math.max(1, r.weeks || 1) }, (_, k) => addWeeks(r.date, k));
-    }
 
     /** '8-9' → '8:00 AM'. Used for the human time range on each card. */
     function slotLabel(slot) {
@@ -260,63 +246,6 @@
         return l ? l.reason + ' leave' : '';
     }
 
-    /** Free in every one of these slots on that weekday? */
-    function freeForAll(code, dayKey, slots) {
-        const row = DATA.availability[code];
-        if (!row || !row[dayKey]) return false;
-        return slots.every(s => row[dayKey].includes(s));
-    }
-
-    /** Already booked on this date at a slot that overlaps? */
-    function clashesOn(code, iso, slots, exceptDutyId) {
-        return duties.some(d =>
-            d.id !== exceptDutyId &&
-            d.date === iso &&
-            d.assigned.includes(code) &&
-            d.slots.some(s => slots.includes(s))
-        );
-    }
-
-    /**
-     * Duty count in the week `iso` falls in — the sort key the spreadsheet
-     * uses. Per week, so booking a 4-week request does not make its staff look
-     * busier this week than they are.
-     */
-    function dutyCount(code, iso = DATA.week.from) {
-        const wk = weekOf(iso);
-        return duties.reduce((n, d) => n + (d.assigned.includes(code) && weekOf(d.date) === wk ? 1 : 0), 0);
-    }
-
-    /**
-     * Every reason `code` can't take this duty, in the allocator's order. The
-     * one rule set behind the allocator, the manual picker and the cover
-     * check, so they cannot disagree.
-     */
-    function reasonsAgainst(code, duty) {
-        const s = staffByCode[code];
-        const dayKey = weekdayKey(duty.date);
-        const out = [];
-        if (!s || !s.active) out.push('Inactive');
-        else if (s.paused) out.push('Temporarily paused');
-        if (onLeave(code, duty.date)) out.push(leaveReason(code, duty.date));
-        if (dayKey && !freeForAll(code, dayKey, duty.slots)) out.push('Not free for every slot');
-        if (clashesOn(code, duty.date, duty.slots, duty.id)) out.push('Already booked that day');
-        return out;
-    }
-
-    /** The cover named on this person's leave for that date, or null. */
-    function coverFor(code, iso) {
-        const l = DATA.leave.find(x => x.code === code && iso >= x.from && iso <= x.to);
-        return l && l.cover ? (l.cover[iso] || null) : null;
-    }
-
-    /** The cover, but only if they can actually take this duty. */
-    function usableCover(code, duty) {
-        const cover = coverFor(code, duty.date);
-        if (!cover || duty.assigned.includes(cover)) return null;
-        return reasonsAgainst(cover, duty).length ? null : cover;
-    }
-
     /**
      * What changed on the duty board since this page loaded, as History
      * records: the people taken off a duty and the duties cancelled. They
@@ -344,75 +273,16 @@
     }
 
     // ----------------------------------------------------------- the allocator
-    /**
-     * Returns { picked, rejected } for one duty without mutating anything.
-     * A preview: the server runs the same rules (DutyAllocator::evaluate())
-     * when Fill or Auto-allocate is pressed.
-     */
-    function evaluate(duty) {
-        const dayKey = weekdayKey(duty.date);
-        const rejected = [];
-
-        if (!dayKey) {
-            return { picked: [], rejected: [], fatal: 'That date falls on a weekend — duties are Monday to Friday.' };
-        }
-
-        const eligible = [];
-        DATA.staff.forEach(s => {
-            const code = s.code;
-            if (duty.assigned.includes(code)) return;            // already on it
-
-            const why = reasonsAgainst(code, duty);
-            if (why.length) { rejected.push({ code, why: why[0] }); return; }
-
-            eligible.push({ code, duties: dutyCount(code, duty.date), hours: (baseLoad[code] || {}).hours || 0 });
-        });
-
-        // Fewest duties first; course hours break the tie. This is the fairness
-        // rule — the lightest-loaded person is the default pick, not a judgement.
-        eligible.sort((a, b) => a.duties - b.duties || a.hours - b.hours || a.code.localeCompare(b.code));
-
-        const need = Math.max(0, duty.headcount - duty.assigned.length);
-        return { picked: eligible.slice(0, need).map(e => e.code), rejected, eligible };
-    }
-
     // ------------------------------------------------------------- derivations
-    /**
-     * Every problem with a duty's current roster, not just double-booking.
-     * The spreadsheet only ever checked for duplicates (checkDuplicateAssignments),
-     * so somebody rostered onto a slot they are busy in — or a day they are on
-     * leave for — sailed through. Anything hand-assigned, or inherited from an
-     * older allocation, is re-checked here against the same rules the allocator
-     * applies, so the board cannot show a green card over a broken roster.
-     */
-    function dutyProblems(d) {
-        const dayKey = weekdayKey(d.date);
-        const out = {};
-        d.assigned.forEach(code => {
-            const s = staffByCode[code];
-            if (clashesOn(code, d.date, d.slots, d.id)) out[code] = 'double-booked';
-            else if (onLeave(code, d.date)) out[code] = leaveReason(code, d.date);
-            else if (dayKey && !freeForAll(code, dayKey, d.slots)) out[code] = 'not free for every slot';
-            else if (s && !s.active) out[code] = 'inactive';
-            else if (s && s.paused) out[code] = 'paused';
-        });
-        return out;
-    }
-
     /**
      * `clashes` are the rostered people who can't actually do it; `covers`
      * maps each of them to a usable leave cover, where there is one.
      */
     function dutyState(d) {
-        const problems = dutyProblems(d);
+        const problems = STATE.problems[d.id] || {};
         const clashes = Object.keys(problems);
         if (clashes.length) {
-            const covers = {};
-            clashes.forEach(code => {
-                const cover = usableCover(code, d);
-                if (cover) covers[code] = cover;
-            });
-            return { key: 'clash', clashes, problems, covers };
+            return { key: 'clash', clashes, problems, covers: STATE.covers[d.id] || {} };
         }
         if (d.assigned.length >= d.headcount) return { key: 'filled', clashes: [], problems: {}, covers: {} };
         return { key: 'short', clashes: [], problems: {}, covers: {} };
@@ -519,224 +389,13 @@
             </tr>`;
     }
 
-    /**
-     * Can this request be staffed, week by week? For every date it runs on:
-     * which named staff can't make it (and why), and how many places end up
-     * filled once the allocator takes the open ones. Read-only — the same
-     * probe the approve step then runs for real.
-     */
-    function checkRequest(r) {
-        const named = r.requested_staff || [];
-        return occurrences(r).map(date => {
-            const probe = { id: '_probe', date, slots: r.slots, headcount: r.headcount, assigned: named.slice() };
-            const result = evaluate(probe);
-            if (result.fatal) return { date, fatal: result.fatal, filled: 0, problems: [] };
-            const problems = named
-                .map(code => ({ code, why: reasonsAgainst(code, probe)[0] }))
-                .filter(p => p.why);
-            return { date, fatal: null, problems, filled: named.length - problems.length + result.picked.length };
-        });
-    }
-
-    function renderRequests() {
-        el('requestsBody').innerHTML = requests.map(r => {
-            // Show up front whether this request is even fillable, so the
-            // Coordinator is not approving something that cannot be staffed.
-            const weeks = checkRequest(r);
-            const n = weeks.length;
-            const named = r.requested_staff || [];
-            const open = Math.max(0, r.headcount - named.length);
-            const fatal = weeks.find(w => w.fatal);
-            const short = weeks.filter(w => w.filled < r.headcount);
-
-            const verdict = fatal
-                ? `<span class="pill pill-danger" title="${esc(fatal.fatal)}">Weekend</span>`
-                : !short.length
-                    ? `<span class="pill pill-active">${n > 1 ? 'Fills all ' + n + ' dates' : 'Fills all ' + r.headcount}</span>`
-                    : n > 1
-                        ? `<span class="pill pill-warn" title="${esc(short.map(w => prettyDate(w.date) + ': ' + w.filled + ' of ' + r.headcount).join(', '))}">${short.length} of ${n} dates short</span>`
-                        : `<span class="pill pill-warn" title="Only ${short[0].filled} of ${r.headcount} staff are free">Only ${short[0].filled} of ${r.headcount}</span>`;
-
-            // One line per named person and reason, with the weeks it applies to.
-            const byPerson = {};
-            weeks.forEach(w => w.problems.forEach(p => {
-                (byPerson[p.code + '|' + p.why] = byPerson[p.code + '|' + p.why] || []).push(w.date);
-            }));
-            const issues = Object.entries(byPerson).map(([key, dates]) => {
-                const [code, why] = key.split('|');
-                const when = n === 1 ? '' : dates.length === n ? ' (every date)' : ' (' + dates.map(prettyDate).join(', ') + ')';
-                return `<p class="sched-req-issue">${esc(code)}: ${esc(why)}${esc(when)}</p>`;
-            }).join('');
-
-            // Sent by an instructor on behalf of the lecturer in charge?
-            const onBehalf = r.sent_by && r.sent_by !== r.requester;
-            const category = (DATA.categories || {})[r.category] || '';
-            // The course already has instructors for this session: this asks
-            // for MORE people for a duty that already exists.
-            const extra = r.on_course > 0;
-
-            return `
-                <tr data-request="${esc(r.id)}">
-                    <td><input type="checkbox" class="request-cb" data-id="${esc(r.id)}" ${selected.has(r.id) ? 'checked' : ''}></td>
-                    <td>
-                        ${codeBadge(r.requester, 'lecturer', { title: r.requester_name })}
-                        ${onBehalf ? `<p class="sched-req-sender">sent by ${codeBadge(r.sent_by, 'staff', { title: r.sent_by_name })}</p>` : ''}
-                    </td>
-                    <td>
-                        ${codeBadge(r.course, 'course', { title: r.course_name })}
-                        ${category ? `<span class="sched-req-cat">${esc(category)}</span>` : ''}
-                        <p class="page-head-sub" style="margin:2px 0 0;">${esc(r.duty)}${r.room ? ` · <span style="white-space:nowrap;">${esc(r.room)}</span>` : ''}</p>
-                        ${extra ? `<p class="sched-req-extra" title="The Coordinator has already put ${r.on_course} instructor(s) on ${esc(r.course)}">More people for an existing duty</p>` : ''}
-                        ${r.note ? `<p class="sched-req-note">${esc(r.note)}</p>` : ''}
-                    </td>
-                    <td>
-                        <strong>${esc(dayName(r.date))}${n > 1 ? 's' : ''}</strong>
-                        <p class="page-head-sub" style="margin:0;">${weeks.map(w => `<span style="white-space:nowrap;">${esc(prettyDate(w.date))}</span>`).join(', ')}${n > 1 ? ` · <span style="white-space:nowrap;">${n} dates</span>` : ''}</p>
-                    </td>
-                    <td>
-                        <div class="duty-item-slots">
-                            ${r.slots.map(s => `<span class="slot-tag">${esc(s)}</span>`).join('')}
-                        </div>
-                    </td>
-                    <td>
-                        <div class="sched-req-staff">
-                            ${named.map(code => codeBadge(code, 'staff', {
-                                title: ((staffByCode[code] || {}).name || code) + ' — named by ' + r.requester,
-                            })).join('')}
-                            ${open ? `<span class="pill pill-muted" title="Left to the allocator">+${open} open</span>` : ''}
-                        </div>
-                        <p class="page-head-sub" style="margin:2px 0 0;">${r.headcount} needed</p>
-                        ${issues}
-                    </td>
-                    <td>${verdict}</td>
-                    <td style="text-align:right;white-space:nowrap;">
-                        <button type="button" class="btn-secondary-sm" data-approve="${esc(r.id)}">Approve</button>
-                        <button type="button" class="btn-ghost sched-reject-btn" data-reject="${esc(r.id)}">Reject</button>
-                    </td>
-                </tr>`;
-        }).join('');
-
-        // The card only shows while something is waiting; the tab shows how many.
-        el('requestsCard').hidden = requests.length === 0;
-        el('requestsCount').textContent = requests.length;
-        el('requestsTabCount').hidden = requests.length === 0;
-        el('requestsTabCount').textContent = requests.length;
-
-        el('selectedCount').textContent = selected.size;
-        el('batchApproveBtn').disabled = selected.size === 0;
-        const all = el('selectAllRequests');
-        all.checked = requests.length > 0 && selected.size === requests.length;
-    }
-
-    /**
-     * ISO date of that weekday in the active week, built from local parts.
-     * toISOString() would convert local midnight to UTC, which in Sri Lanka
-     * (UTC+5:30) lands on the previous day.
-     */
-    function isoForDay(dayKey) {
-        const d = new Date(DATA.week.from + 'T00:00:00');
-        d.setDate(d.getDate() + DAY_KEYS.indexOf(dayKey));
-        return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' +
-            String(d.getDate()).padStart(2, '0');
-    }
-
-    /**
-     * One person × one weekday: the slot cells, how many slots are genuinely
-     * free (not on duty, not blocked), and why the whole day is blocked.
-     * Leave, inactive and paused beat a free slot.
-     */
-    function availRow(s, dayKey) {
-        const iso = isoForDay(dayKey);
-        const free = (DATA.availability[s.code] || {})[dayKey] || [];
-        const leave = onLeave(s.code, iso);
-        const blocked = !s.active || s.paused || leave;
-        const reason = !s.active ? 'Inactive' : s.paused ? 'Paused' : leave ? leaveReason(s.code, iso) : '';
-
-        let count = 0;
-        const cells = SLOTS.map(slot => {
-            const booked = duties.some(d => d.date === iso && d.assigned.includes(s.code) && d.slots.includes(slot));
-            const isFree = !blocked && !booked && free.includes(slot);
-            if (isFree) count++;
-            const cls = booked ? 'is-booked' : isFree ? 'is-free' : 'is-busy';
-            const t = booked ? 'On duty' : isFree ? 'Free' : (reason || 'Unavailable');
-            return `<td class="avail-cell ${cls}" title="${esc(slot + ' · ' + t)}"></td>`;
-        }).join('');
-
-        return { cells, count, blocked, reason };
-    }
-
-    /**
-     * Everyone for one weekday, or — with a staff member picked — that
-     * person's whole week, one row per day. The day switch only means
-     * something in the first mode, so it hides in the second.
-     */
-    function renderAvailability() {
-        const one = availStaff ? staffByCode[availStaff] : null;
-
-        el('availStaffLabel').textContent = one ? one.code + ' · ' + one.name : 'All staff';
-        el('availDaySeg').hidden = !!one;
-        el('availDaySeg').innerHTML = DAY_KEYS.map(k =>
-            `<button type="button" class="seg-btn ${k === availDay ? 'active' : ''}" data-day="${k}">${esc(WEEKDAYS[k].slice(0, 3))}</button>`
-        ).join('');
-
-        el('availHead').innerHTML = `
-            <tr>
-                <th style="width:180px;">${one ? 'Day' : 'Staff'}</th>
-                ${SLOTS.map(s => `<th class="avail-slot-head">${esc(s)}</th>`).join('')}
-                <th style="width:90px;text-align:right;">Free</th>
-            </tr>`;
-
-        const rows = one
-            ? DAY_KEYS.map(k => ({
-                label: `<strong>${esc(WEEKDAYS[k])}</strong> <span class="wm-sum-courses">${esc(prettyDate(isoForDay(k)))}</span>`,
-                r: availRow(one, k),
-            }))
-            : DATA.staff.map(s => ({
-                label: `<div class="lec-identity">${codeBadge(s.code, 'staff')}<span class="lec-name">${esc(s.name)}</span></div>`,
-                r: availRow(s, availDay),
-            }));
-
-        el('availBody').innerHTML = rows.map(({ label, r }) => `
-            <tr class="${r.blocked ? 'avail-blocked' : ''}">
-                <td>
-                    ${label}
-                    ${r.reason ? `<span class="wm-sum-courses">${esc(r.reason)}</span>` : ''}
-                </td>
-                ${r.cells}
-                <td style="text-align:right;"><strong>${r.count}</strong></td>
-            </tr>`).join('');
-    }
-
-    /** The staff picker's option list, filtered by its search box. */
-    function renderStaffOptions() {
-        const q = el('availStaffSearch').value.trim().toLowerCase();
-        const opts = DATA.staff.filter(s => !q || (s.code + ' ' + s.name).toLowerCase().includes(q));
-        el('availStaffList').innerHTML =
-            (q ? '' : `<button type="button" class="sched-combo-opt ${availStaff ? '' : 'is-selected'}" data-staff="" role="option">All staff</button>`) +
-            opts.map(s => `
-                <button type="button" class="sched-combo-opt ${s.code === availStaff ? 'is-selected' : ''}" data-staff="${esc(s.code)}" role="option">
-                    ${codeBadge(s.code, 'staff')}<span>${esc(s.name)}</span>
-                </button>`).join('') ||
-            '<p class="dir-empty">No staff match.</p>';
-    }
-
-    function toggleStaffPop(open) {
-        el('availStaffPop').hidden = !open;
-        el('availStaffBtn').setAttribute('aria-expanded', open ? 'true' : 'false');
-        if (open) {
-            el('availStaffSearch').value = '';
-            renderStaffOptions();
-            el('availStaffSearch').focus();
-        }
-    }
-
     function render() {
         document.dispatchEvent(new CustomEvent('sched:changed', { detail: { rows: historyRows() } }));
         renderHeader();
         // The tab's count is always kept current, whichever tab is open.
-        renderRequests();
+        hooks.requests.forEach(f => f());              // duty_requests.js
         if (view === 'duties') renderWeek();
-        else renderAvailability();
+        else hooks.availability.forEach(f => f());     // whos_free.js
     }
 
     // ------------------------------------------------------------------ modals
@@ -760,7 +419,7 @@
 
             // Staff the lecturer named, and any of them who can't actually do it.
             const named = duty.assigned.filter(c => duty.via[c] && duty.via[c].how === 'requested');
-            const problems = dutyProblems(duty);
+            const problems = STATE.problems[duty.id] || {};
             const namedIssues = named.filter(c => problems[c]).map(c => c + ': ' + problems[c]);
 
             return `
@@ -799,18 +458,23 @@
         openModal('allocModal');
     }
 
+    let swapLoading = false;
+
     function showSwap(dutyId) {
         const duty = duties.find(d => d.id === dutyId);
         if (!duty) return;
+        // The list and its order come from the server (DutyBoardState::
+        // candidates()): every reason the allocator would skip each person,
+        // free people first, then the fewest duties that week.
+        swapLoading = true;   // Add / Remove wait until the list is fresh
+        sendJson('GET', dutyUrl(dutyId, '/candidates'))
+            .then(data => renderSwap(duty, dutyId, data.candidates))
+            .catch(err => ttToast.error(err.message))
+            .finally(() => { swapLoading = false; });
+    }
+
+    function renderSwap(duty, dutyId, rows) {
         el('swapModalTitle').textContent = 'Add staff to ' + duty.course;
-
-        const rows = DATA.staff.map(s => {
-            const code = s.code;
-            const already = duty.assigned.includes(code);
-            const reasons = reasonsAgainst(code, duty);
-
-            return { code, name: s.name, already, reasons, duties: dutyCount(code, duty.date) };
-        }).sort((a, b) => a.reasons.length - b.reasons.length || a.duties - b.duties || a.code.localeCompare(b.code));
 
         el('swapModalBody').innerHTML = `
             <p class="swap-intro">Anyone can be added, but the reasons the allocator skipped them are spelled out —
@@ -879,69 +543,6 @@
     /** "Data Structures Lab Test · CS2201 · Tue 1 Dec, 10:00 AM – 12:00 PM" */
     function dutyLine(d) {
         return d.duty + ' · ' + d.course + ' · ' + dayName(d.date).slice(0, 3) + ' ' + prettyDate(d.date) + ', ' + slotRange(d.slots);
-    }
-
-    // ------------------------------------------------------ approve / reject
-    /**
-     * Approves the requests with these ids, after a confirm: the server
-     * creates their duties (one per week), puts the named staff on, fills the
-     * open places, and tells the lecturer and everyone allocated.
-     */
-    function approve(ids) {
-        const list = requests.filter(r => ids.includes(r.id));
-        if (!list.length) return;
-        const sessions = list.reduce((n, r) => n + Math.max(1, r.weeks || 1), 0);
-        const title = list.length === 1 ? 'Approve this request?' : 'Approve ' + list.length + ' requests?';
-        const message = list.map(r => r.duty + ' (' + r.course + ')').join(', ') +
-            '\n\nThis creates ' + sessions + ' dut' + (sessions === 1 ? 'y' : 'ies') +
-            ', puts the named staff on them and allocates the open places. The lecturer and everyone allocated are told.';
-
-        confirmThen(title, message, 'Approve', false, () => {
-            if (pending.has('approve')) return;
-            pending.add('approve');
-            sendJson('POST', '/workload/requests/approve', { ids: list.map(r => r.id) })
-                .then(data => {
-                    const results = applyServer(data);
-                    const done = data.approved || [];
-                    requests = requests.filter(r => !done.includes(r.id));
-                    done.forEach(id => selected.delete(id));
-                    render();
-                    const n = done.length;
-                    showAllocationResult('Approved ' + n + ' request' + (n === 1 ? '' : 's') +
-                        (results.length > n ? ' — ' + results.length + ' duties' : ''), results);
-                    (data.skipped || []).forEach(msg => ttToast.warning(msg));
-                })
-                .catch(err => ttToast.error(err.message))
-                .finally(() => pending.delete('approve'));
-        });
-    }
-
-    // The request the Reject drawer is open for.
-    let rejecting = null;
-
-    function openReject(id) {
-        rejecting = requests.find(r => r.id === id) || null;
-        if (!rejecting) return;
-        el('rejectSub').textContent = rejecting.duty + ' · ' + rejecting.course + ' · from ' + rejecting.requester;
-        el('rejectNote').value = '';
-        openModal('rejectModal');
-    }
-
-    function sendReject() {
-        if (!rejecting || pending.has('reject')) return;
-        const r = rejecting;
-        pending.add('reject');
-        sendJson('POST', '/workload/requests/' + encodeURIComponent(r.id) + '/reject', { note: el('rejectNote').value.trim() })
-            .then(() => {
-                requests = requests.filter(x => x.id !== r.id);
-                selected.delete(r.id);
-                closeModal('rejectModal');
-                rejecting = null;
-                render();
-                ttToast.success('Rejected — ' + r.requester + ' has been told.');
-            })
-            .catch(err => ttToast.error(err.message))
-            .finally(() => pending.delete('reject'));
     }
 
     // ---------------------------------------------------------- cancel duty
@@ -1127,7 +728,7 @@
         if (cover) {
             const [id, code] = cover.dataset.cover.split('|');
             const d = duties.find(x => x.id === id);
-            const who = d ? usableCover(code, d) : null;
+            const who = d ? (STATE.covers[d.id] || {})[code] || null : null;
             confirmThen('Swap ' + code + ' for ' + (who || 'their cover') + '?',
                 code + ' is taken off ' + (d ? d.course : 'this duty') + ' and ' + (who || 'the cover') + ' goes on. Both are told.',
                 'Swap', false,
@@ -1158,6 +759,7 @@
     });
 
     el('swapModalBody').addEventListener('click', e => {
+        if (swapLoading) return;
         const add = e.target.closest('[data-swap-add]');
         if (add) {
             const [id, code] = add.dataset.swapAdd.split('|');
@@ -1179,65 +781,12 @@
         }
     });
 
-    el('requestsBody').addEventListener('change', e => {
-        const cb = e.target.closest('.request-cb');
-        if (!cb) return;
-        if (cb.checked) selected.add(cb.dataset.id); else selected.delete(cb.dataset.id);
-        renderRequests();
-    });
-
-    el('selectAllRequests').addEventListener('change', e => {
-        selected.clear();
-        if (e.target.checked) requests.forEach(r => selected.add(r.id));
-        renderRequests();
-    });
-
-    el('requestsBody').addEventListener('click', e => {
-        const ok = e.target.closest('[data-approve]');
-        if (ok) { approve([ok.dataset.approve]); return; }
-        const no = e.target.closest('[data-reject]');
-        if (no) openReject(no.dataset.reject);
-    });
-
-    el('batchApproveBtn').addEventListener('click', () => approve([...selected]));
-
-    // Reject drawer: the red button (or Enter) sends it; Keep it closes.
-    el('rejectForm').addEventListener('submit', e => { e.preventDefault(); sendReject(); });
-
     // Cancel drawer.
     el('cancelDutyConfirm').addEventListener('click', sendCancel);
 
     // Add duty drawer.
     el('addDutyCourse').addEventListener('change', renderAddDutyFor);
     el('addDutyForm').addEventListener('submit', e => { e.preventDefault(); sendAddDuty(); });
-
-    el('availDaySeg').addEventListener('click', e => {
-        const btn = e.target.closest('[data-day]');
-        if (!btn) return;
-        availDay = btn.dataset.day;
-        renderAvailability();
-    });
-
-    // Staff picker: type to narrow, Enter takes the first match, a click
-    // anywhere else closes it.
-    el('availStaffBtn').addEventListener('click', () => toggleStaffPop(el('availStaffPop').hidden));
-    el('availStaffSearch').addEventListener('input', renderStaffOptions);
-    el('availStaffSearch').addEventListener('keydown', e => {
-        if (e.key !== 'Enter') return;
-        e.preventDefault();
-        const first = el('availStaffList').querySelector('[data-staff]');
-        if (first) first.click();
-    });
-    el('availStaffList').addEventListener('click', e => {
-        const opt = e.target.closest('[data-staff]');
-        if (!opt) return;
-        availStaff = opt.dataset.staff || null;
-        toggleStaffPop(false);
-        renderAvailability();
-    });
-    document.addEventListener('click', e => {
-        if (!el('availStaffPop').hidden && !e.target.closest('#availStaffCombo')) toggleStaffPop(false);
-    });
 
     [['allocModal', 'allocModalClose', 'allocModalDismiss'],
      ['swapModal', 'swapModalClose', 'swapModalDismiss'],
@@ -1252,10 +801,42 @@
 
     document.addEventListener('keydown', e => {
         if (e.key !== 'Escape') return;
-        if (!el('availStaffPop').hidden) { toggleStaffPop(false); el('availStaffBtn').focus(); return; }
+        if (hooks.escape.some(f => f())) return;   // Who's free's staff picker first (whos_free.js)
         ['allocModal', 'swapModal', 'inviteModal', 'addDutyModal', 'cancelDutyModal', 'rejectModal']
             .forEach(m => { if (!el(m).hidden) closeModal(m); });
     });
+
+    // What the feature files share (window.DutyScheduler): the payload, the
+    // helpers, the server calls and the hooks above. STATE and duties are
+    // REPLACED by applyServer(), so they are shared as functions that return
+    // the current ones (state(), duties()); setState() replaces STATE.
+    // Split 2026-11-29.
+    window.DutyScheduler = {
+        DATA,
+        DAY_KEYS,
+        SLOTS,
+        WEEKDAYS,
+        applyServer,
+        closeModal,
+        confirmThen,
+        dayName,
+        el,
+        esc,
+        leaveReason,
+        onLeave,
+        openModal,
+        page,
+        pending,
+        prettyDate,
+        render,
+        sendJson,
+        showAllocationResult,
+        staffByCode,
+        state: () => STATE,
+        setState: next => { STATE = next; },
+        duties: () => duties,
+        hooks,
+    };
 
     render();
 })();

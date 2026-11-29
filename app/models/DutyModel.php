@@ -28,9 +28,9 @@ use PDO;
 //      Each write also queues a notification for the person it affects
 //      (WorkloadNotifier); the controller sends them after the commit.
 //      The writes take the caller's PDO and never open a transaction: the
-//      controller (coordinator/DutiesController) opens one around a whole
+//      controller (coordinator/DutyBoardController, coordinator/DutyDecisionsController) opens one around a whole
 //      action, so e.g. a cover swap's remove + add happen together or not at
-//      all. Same pattern as CourseWorkloadModel's doAssign()/doUnassign().
+//      all. Same pattern as AllocationWriter's doAssign()/doUnassign().
 //
 // PER TERM (Phase 8, 2026-11-28): every duty belongs to a semester term
 // (duties.term_id, terms 030). create() puts a new duty in the CURRENT term;

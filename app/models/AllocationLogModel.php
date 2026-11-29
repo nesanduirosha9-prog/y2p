@@ -19,7 +19,7 @@ use PDO;
 // the caller is using, so when a model calls it inside an open transaction
 // the log row commits or rolls back together with the change it describes.
 //
-// Writers: CourseWorkloadModel (matrix changes, kind = 'course') and
+// Writers: AllocationWriter (matrix changes, kind = 'course') and
 // DutyModel (duty changes, kind = 'duty').
 // Reader: history(), the History tab's records (Phase 5).
 //

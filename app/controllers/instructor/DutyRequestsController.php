@@ -2,6 +2,7 @@
 
 namespace app\controllers\instructor;
 
+use app\controllers\WorkloadGuards;
 use app\core\Controller;
 use app\core\Database;
 use app\core\Request;
@@ -11,14 +12,13 @@ use app\models\CourseWorkloadModel;
 use app\models\DutyModel;
 use app\models\DutyRequestModel;
 use app\models\TermModel;
-use app\services\DutyAllocator;
 use app\services\WorkloadNotifier;
 use PDO;
 
 // DutyRequestsController (academic staff): asking for support staff for a
 // timetable session, from the Assign Staff panel on the staff timetable
 // (js/instructor/timetable.js). The Coordinator decides at the top of
-// Workload → Duties (coordinator\DutiesController::approve() / reject()).
+// Workload → Duties (coordinator\DutyDecisionsController::approve() / reject()).
 //
 //   GET    /workload/requests/session?course=CS2201&day=mon&start=8
 //                                   session()  what the panel needs for one session
@@ -44,6 +44,8 @@ use PDO;
 // term (DutyRequestModel::create()), and "your requests" lists this term's.
 class DutyRequestsController extends Controller
 {
+    use WorkloadGuards;
+
     /**
      * GET /workload/requests/session?course=…&day=…&start=…: for the panel.
      *   {session: {course, course_name, day, start_hour, duration_hours, session_type, room},
@@ -256,23 +258,6 @@ class DutyRequestsController extends Controller
     // ------------------------------------------------------------------
 
     /**
-     * The current term: requests are only sent, listed and withdrawn there.
-     * With no published term this answers 409 (TermModel::assertWritable()'s
-     * message) and returns null.
-     */
-    private function currentTerm(Response $response): ?array
-    {
-        $term = TermModel::current();
-        try {
-            TermModel::assertWritable($term);
-        } catch (\DomainException $e) {
-            $response->json(['success' => false, 'message' => $e->getMessage()], 409);
-            return null;
-        }
-        return $term;
-    }
-
-    /**
      * The timetable session of $course on $day at $start this semester:
      *   ['course', 'course_name', 'day', 'start_hour', 'duration_hours', 'session_type', 'room']
      * 400 for a malformed day/hour, 404 if there is no such session.
@@ -329,8 +314,13 @@ class DutyRequestsController extends Controller
             }
         }
 
-        $stmt = $pdo->prepare("SELECT 1 FROM course_support_staff WHERE course_code = :course AND staff_code = :me");
-        $stmt->execute(['course' => $course, 'me' => $me]);
+        // An instructor of the course in the CURRENT term: someone who was on
+        // it only in an archived term may not ask for it now.
+        $stmt = $pdo->prepare(
+            "SELECT 1 FROM course_support_staff
+             WHERE term_id = :term AND course_code = :course AND staff_code = :me"
+        );
+        $stmt->execute(['term' => TermModel::current()['id'] ?? '', 'course' => $course, 'me' => $me]);
         if ($stmt->fetchColumn() === false) {
             $response->json(['success' => false, 'message' => "Only this course's lecturers and instructors can ask for staff for it."], 403);
         }
@@ -354,9 +344,4 @@ class DutyRequestsController extends Controller
         $response->json(['success' => false, 'message' => $message], 400);
     }
 
-    /** A trimmed string from the JSON body, or '' if it is missing or not a string. */
-    private function text(array $body, string $key): string
-    {
-        return is_string($body[$key] ?? null) ? trim($body[$key]) : '';
-    }
 }

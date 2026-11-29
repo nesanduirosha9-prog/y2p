@@ -3,7 +3,7 @@
 -- term to show, and "Copy settings from last time" something to copy.
 --
 -- It looks as if that term was archived the normal way (TermModel::publish()
--- -> CourseWorkloadModel::onTermPublished()):
+-- -> TermWorkload::onTermPublished()):
 --   course_support   a row for EVERY semester-1 course, with the Coordinator's
 --                    settings as they were set then, and the frozen_* columns
 --                    filled with what the timetable gave then (the same

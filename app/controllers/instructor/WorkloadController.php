@@ -6,6 +6,7 @@ use app\core\Controller;
 use app\core\Request;
 use app\core\WorkloadPrototypeData;
 use app\models\CourseWorkloadModel;
+use app\models\WorkloadRules;
 use app\models\DutyModel;
 use app\models\LeaveRequestModel;
 use app\models\NotificationModel;
@@ -16,7 +17,7 @@ use app\models\TermModel;
 //
 // Overview tab
 //   - this semester: their row of the Coordinator's "Workload Allocation"
-//     (CourseWorkloadModel::staffLoad(): hours and count per type, total
+//     (WorkloadRules::staffLoad(): hours and count per type, total
 //     hours, tasks): the same numbers the Coordinator sees;
 //   - per course: role, the sessions they attend, hours per week, so far
 //     and for the semester (forStaff());
@@ -367,7 +368,7 @@ class WorkloadController extends Controller
         $weekly = array_filter($rows, fn($r) => $r['weekly'] !== null);
         $load = null;
         $termCourses = $term['id'] === null ? [] : (new CourseWorkloadModel())->courses($term);
-        foreach (CourseWorkloadModel::staffLoad((new CourseWorkloadModel())->roster(), $termCourses, []) as $l) {
+        foreach (WorkloadRules::staffLoad((new CourseWorkloadModel())->roster(), $termCourses, []) as $l) {
             if ($l['code'] === $me) {
                 $load = $l;
             }
@@ -381,7 +382,7 @@ class WorkloadController extends Controller
             'dates'        => $start->format('j M') . ' – ' . $end->format('j M Y'),
             // Their "Workload Allocation" row (null for someone not on the roster, e.g. a senior).
             'load'         => $load,
-            'loadColumns'  => CourseWorkloadModel::LOAD_COLUMNS,
+            'loadColumns'  => WorkloadRules::LOAD_COLUMNS,
             'courses'      => $rows,
             'total'        => $load['hours'] ?? array_sum(array_column($rows, 'planned')),
             'tasks'        => $load['courses'] ?? count($rows),

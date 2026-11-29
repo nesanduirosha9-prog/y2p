@@ -5,7 +5,7 @@
 --   "Course Workload" sheet  lecture and coursework hours per week, number of
 --                            students, and the TAL/TI lecturer with their share
 --   (the matrix itself)      how many instructors the course needs
--- From these, CourseWorkloadModel::hoursFor() / talHours() work out each
+-- From these, WorkloadRules::hoursFor() / talHours() work out each
 -- person's hours for the semester, exactly as the spreadsheet's formulas do.
 --
 -- A matrix row is one COURSE of a semester term, and the rows are not
@@ -15,14 +15,14 @@
 -- (term_id, terms 030), so each semester keeps its own settings. A new term
 -- starts with no rows at all: everything "follows the timetable" until the
 -- Coordinator changes it or uses "Copy settings from last time"
--- (CourseWorkloadModel::copySettings()). Only the CURRENT term is ever
+-- (AllocationWriter::copySettings()). Only the CURRENT term is ever
 -- written (TermModel::assertWritable()).
 --
 -- EVERY setting column is NULL-able, and NULL means "use the default":
 --   support_type      NULL = from the timetable: a lab or practical session
 --                     makes it Practicals, a tutorial makes it Tutorials,
 --                     anything else leaves it "Not set"
---   target_staff      NULL = CourseWorkloadModel::DEFAULT_TARGET (4)
+--   target_staff      NULL = WorkloadRules::DEFAULT_TARGET (4)
 --   lecture_hours     NULL = the weekly hours of its lecture sessions
 --   coursework_hours  NULL = the weekly hours of its lab, practical and
 --                     tutorial sessions
@@ -35,7 +35,7 @@
 -- term; an archived term's rows are never touched again).
 --
 -- FROZEN columns: NULL while the term is current or a draft. When the term is
--- archived (TermModel::publish() -> CourseWorkloadModel::onTermPublished()),
+-- archived (TermModel::publish() -> TermWorkload::onTermPublished()),
 -- every course of that term gets a row here, and these three hold what the
 -- TIMETABLE gave it that day, i.e. the defaults its settings override:
 --   frozen_type              the type its sessions suggested (NULL = Not set)

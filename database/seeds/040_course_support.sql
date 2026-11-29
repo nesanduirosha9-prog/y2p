@@ -4,7 +4,7 @@
 -- A course only has a row when something differs from its default, and a
 -- NULL column means "use the default" (see migration 040):
 --   type and weekly hours  default to the course's timetable sessions
---   target                 defaults to CourseWorkloadModel::DEFAULT_TARGET (4)
+--   target                 defaults to WorkloadRules::DEFAULT_TARGET (4)
 --   students, TAL          default to none
 --
 -- Every semester-1 course is a row of the matrix. What the demo shows

@@ -3,6 +3,7 @@
 namespace app\models;
 
 use app\core\Database;
+use app\services\WorkloadNotifier;
 use PDO;
 
 // TermModel: the semester terms (terms, migration 030). One term = one
@@ -157,13 +158,16 @@ class TermModel
      * and its notifications commit together):
      *   1. lock the term and check it is a draft or waiting for approval;
      *   2. lock the term that is current now (there may be none);
-     *   3. Part 1's hook: CourseWorkloadModel::onTermPublished() freezes the
+     *   3. Part 1's hook: TermWorkload::onTermPublished() freezes the
      *      old term's Workload figures, empties the instructor rows in
      *      course_staff and cancels the old term's pending duty requests;
      *   4. the old term -> archived, THEN this term -> published. That order
      *      matters: the database allows only one published term
      *      (uq_terms_one_current), so for a moment there is none, never two.
      * If anything fails, everything is rolled back and nothing has changed.
+     * Notifications (the cancelled requests' people) go out after the commit:
+     * here if publish() opened the transaction, otherwise the caller calls
+     * WorkloadNotifier::flush() after its own commit (discard() on rollback).
      *
      * @throws \DomainException  no such term, or it is already published / archived
      */
@@ -195,7 +199,7 @@ class TermModel
             $old = $row ? self::shape($row) : null;
 
             // 3. Part 1 closes the old term's Workload before it is archived.
-            (new CourseWorkloadModel())->onTermPublished($pdo, $old, $new);
+            (new TermWorkload())->onTermPublished($pdo, $old, $new);
 
             // 4. Old first, then new (only one published term at any time).
             if ($old !== null) {
@@ -209,11 +213,16 @@ class TermModel
 
             if ($ownTransaction) {
                 $pdo->commit();
+                // Saved: now tell the people the hook queued messages for
+                // (their pending requests were cancelled). If the caller owns
+                // the transaction, the caller flushes after ITS commit.
+                WorkloadNotifier::flush();
             }
         } catch (\Throwable $e) {
             if ($ownTransaction && $pdo->inTransaction()) {
                 $pdo->rollBack();
             }
+            WorkloadNotifier::discard();   // nothing was saved: tell nobody
             throw $e;
         } finally {
             // Whatever happened, read the current term afresh next time.

@@ -4,14 +4,16 @@ namespace app\services;
 
 use app\models\AvailabilityModel;
 use app\models\CourseWorkloadModel;
+use app\models\WorkloadRules;
 use app\models\DutyModel;
 use app\models\TermModel;
 
-// DutyAllocator: who can take a duty, and who should. The server-side copy of
-// the rules in js/scheduler.js (reasonsAgainst(), evaluate(), dutyProblems(),
-// usableCover()), which themselves port assignLowestWorkloadForWeek() from the
-// department's spreadsheet script. Same rules, same order, same messages, so
-// what the page previews is what the server does.
+// DutyAllocator: who can take a duty, and who should. A port of
+// assignLowestWorkloadForWeek() from the department's spreadsheet script:
+// same rules, same order. Since 2026-11-29 the ONLY copy of these rules: the
+// page draws their answers (DutyBoardState: problems, covers, "Can we fill
+// it?", the "Add staff" list); until then scheduler.js had a JS copy
+// (reasonsAgainst(), evaluate(), dutyProblems(), usableCover()).
 //
 // For one duty:
 //   1. the date must be a weekday (Monday to Friday)
@@ -81,12 +83,12 @@ class DutyAllocator
             $availability->leaveBetween($monday, $friday),
             (new DutyModel())->between($monday, $friday),
             // Course hours only: the fairness rule counts duties itself.
-            CourseWorkloadModel::staffLoad($roster, $courses, [])
+            WorkloadRules::staffLoad($roster, $courses, [])
         );
     }
 
     // ------------------------------------------------------------------
-    // Date helpers (scheduler.js weekdayKey() / weekOf())
+    // Date helpers
     // ------------------------------------------------------------------
 
     /** 'mon' … 'fri' for a 'YYYY-MM-DD' date, or null for a weekend. */
@@ -105,7 +107,7 @@ class DutyAllocator
     }
 
     // ------------------------------------------------------------------
-    // The checks, one per rule (scheduler.js names)
+    // The checks, one per rule
     // ------------------------------------------------------------------
 
     /** The leave entry covering $code on $iso, or null. */
@@ -265,8 +267,8 @@ class DutyAllocator
 
     /**
      * What is wrong with the people already on $duty: code => problem, for
-     * those who have one. The same checks and order as dutyProblems() in
-     * scheduler.js; the Replace note is built from it.
+     * those who have one, in the order the board shows them; the Replace note
+     * is built from it.
      */
     public function problems(array $duty): array
     {
