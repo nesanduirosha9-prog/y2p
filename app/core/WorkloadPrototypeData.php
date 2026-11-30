@@ -22,9 +22,10 @@ namespace app\core;
 //     SLOTS, SLOT_HOURS, WEEKDAYS    -> DutyModel constants
 //   STILL HERE:
 //     calendar(), week(), day(), weekInfo(), currentSemester(), teachingWeeks()
-//                                    -> an academic calendar table (Part 3).
-//                                       Part 1 reads currentSemester() through
-//                                       CourseWorkloadModel::semesterStart/End()
+//                                    -> now read the academic calendar
+//                                       (term_periods, AcademicCalendar, Phase 9
+//                                       step 1b); kept here as the shape the
+//                                       Evaluations pages and History read
 //     staff(), courses(), ENGAGEMENTS -> used by evaluationAssignments() (Part 4)
 //                                       and AuditPrototypeData (Part 3)
 //     evaluationAssignments(), evaluations(), simulatedEvaluation(),
@@ -137,7 +138,7 @@ class WorkloadPrototypeData
      */
     public static function day(int $offset): string
     {
-        $today = new \DateTimeImmutable('today');
+        $today = new \DateTimeImmutable(Clock::today());
         $monday = $today->modify('-' . ((int)$today->format('N') - 1) . ' days');
         return $monday->modify(($offset >= 0 ? '+' : '') . $offset . ' days')->format('Y-m-d');
     }
@@ -165,12 +166,14 @@ class WorkloadPrototypeData
      * `current` is the Monday of the active week — the same week the Duty
      * Scheduler shows (see week()), so "this week" means one thing everywhere.
      *
-     * The semesters come from the `terms` table (migration 030, Phase 8:
-     * every term that exists, oldest first), so every page's calendar agrees
-     * with the Workload pages' terms. If that table is missing or empty (a
-     * database built before Phase 8), the fixed list below is used instead.
-     * Seed 030 holds exactly these four semesters, so both give the same
-     * calendar.
+     * The semesters come from the `terms` table (migration 030, Phase 8):
+     * every published or archived term, oldest first (a draft is not on the
+     * calendar until it is published; a page showing one builds its own,
+     * WorkloadController::termCalendar()). Each carries `teaching`, the
+     * Mondays of its teaching weeks from its academic calendar
+     * (AcademicCalendar): week n is teaching[n-1], so breaks are skipped.
+     * If the terms table is missing or empty (a database built before Phase
+     * 8), the fixed list below is used instead: seed 030's four semesters.
      */
     public static function calendar(): array
     {
@@ -180,24 +183,24 @@ class WorkloadPrototypeData
             // If today falls between semesters, "this week" has no teaching
             // week and the pages show their empty states.
             'semesters' => self::termSemesters() ?? [
-                ['id' => '2025-26-S1', 'name' => 'Semester 1', 'year' => '2025/26', 'start' => '2025-09-22', 'weeks' => 15],
-                ['id' => '2025-26-S2', 'name' => 'Semester 2', 'year' => '2025/26', 'start' => '2026-02-23', 'weeks' => 15],
-                ['id' => '2026-27-S1', 'name' => 'Semester 1', 'year' => '2026/27', 'start' => '2026-08-24', 'weeks' => 15],
-                ['id' => '2026-27-S2', 'name' => 'Semester 2', 'year' => '2026/27', 'start' => '2027-02-22', 'weeks' => 15],
+                self::semesterOf(['id' => null, 'academic_year' => '2024/25', 'semester' => 1, 'start_date' => '2025-05-26', 'weeks' => 15]),
+                self::semesterOf(['id' => null, 'academic_year' => '2024/25', 'semester' => 2, 'start_date' => '2025-11-17', 'weeks' => 15]),
+                self::semesterOf(['id' => null, 'academic_year' => '2025/26', 'semester' => 1, 'start_date' => '2026-04-27', 'weeks' => 15]),
             ],
         ];
     }
 
     /**
-     * calendar()'s semesters from the `terms` table, in the same shape
-     * ('2026/27' -> id '2026-27-S1'), oldest first; null if the table is
-     * missing (a database migrated before 030) or has no rows.
+     * calendar()'s semesters from the `terms` table (published and archived),
+     * oldest first; null if the table is missing (a database migrated before
+     * 030) or has no such rows.
      */
     private static function termSemesters(): ?array
     {
         try {
             $rows = Database::getConnection()
-                ->query("SELECT academic_year, semester, start_date, weeks FROM terms ORDER BY start_date")
+                ->query("SELECT id, academic_year, semester, start_date, weeks FROM terms
+                         WHERE status IN ('published', 'archived') ORDER BY start_date")
                 ->fetchAll(\PDO::FETCH_ASSOC);
         } catch (\PDOException $e) {
             return null;
@@ -205,13 +208,25 @@ class WorkloadPrototypeData
         if (!$rows) {
             return null;
         }
-        return array_map(fn($r) => [
-            'id'    => str_replace('/', '-', $r['academic_year']) . '-S' . $r['semester'],
-            'name'  => 'Semester ' . $r['semester'],
-            'year'  => $r['academic_year'],
-            'start' => $r['start_date'],
-            'weeks' => (int) $r['weeks'],
-        ], $rows);
+        return array_map([self::class, 'semesterOf'], $rows);
+    }
+
+    /**
+     * One term in calendar()'s shape ('2025/26' -> id '2025-26-S1'):
+     *   ['id', 'name' => 'Semester 1', 'year' => '2025/26', 'start', 'weeks',
+     *    'teaching' => ['2026-04-27', '2026-05-04', ...]]   (week n = teaching[n-1])
+     * Public: WorkloadController builds a one-term calendar with it.
+     */
+    public static function semesterOf(array $term): array
+    {
+        return [
+            'id'       => str_replace('/', '-', $term['academic_year']) . '-S' . $term['semester'],
+            'name'     => 'Semester ' . $term['semester'],
+            'year'     => $term['academic_year'],
+            'start'    => $term['start_date'],
+            'weeks'    => (int) $term['weeks'],
+            'teaching' => array_column(\app\models\AcademicCalendar::teachingWeeks($term), 'from'),
+        ];
     }
 
     /**
@@ -222,14 +237,16 @@ class WorkloadPrototypeData
     public static function weekInfo(string $iso): ?array
     {
         $day = new \DateTimeImmutable($iso);
-        $monday = $day->modify('-' . ((int)$day->format('N') - 1) . ' days');
+        $monday = $day->modify('-' . ((int)$day->format('N') - 1) . ' days')->format('Y-m-d');
 
+        // A break, study leave, exam or evaluation week has no number: null,
+        // as outside term (AcademicCalendar::label() names those weeks).
         foreach (self::calendar()['semesters'] as $sem) {
-            $start = new \DateTimeImmutable($sem['start']);
-            $n = intdiv((int)$start->diff($monday)->format('%r%a'), 7) + 1;
-            if ($monday >= $start && $n <= $sem['weeks']) {
+            $i = array_search($monday, $sem['teaching'], true);
+            if ($i !== false) {
+                $n = $i + 1;
                 return [
-                    'start'    => $monday->format('Y-m-d'),
+                    'start'    => $monday,
                     'number'   => $n,
                     'semester' => $sem['name'],
                     'year'     => $sem['year'],
@@ -331,9 +348,8 @@ class WorkloadPrototypeData
         $cal = self::calendar();
         $out = [];
         foreach ($cal['semesters'] as $sem) {
-            $monday = new \DateTimeImmutable($sem['start']);
-            for ($n = 1; $n <= $sem['weeks']; $n++, $monday = $monday->modify('+7 days')) {
-                $start = $monday->format('Y-m-d');
+            foreach ($sem['teaching'] as $i => $start) {
+                $n = $i + 1;
                 if ($start > $cal['current']) {
                     break 2;
                 }

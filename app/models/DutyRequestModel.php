@@ -2,6 +2,7 @@
 
 namespace app\models;
 
+use app\core\Clock;
 use app\core\Database;
 use app\core\Uuid;
 use PDO;
@@ -170,9 +171,9 @@ class DutyRequestModel
     {
         $pdo->prepare(
             "UPDATE duty_requests
-             SET status = 'approved', decided_by = :by, decided_at = NOW()
+             SET status = 'approved', decided_by = :by, decided_at = :now
              WHERE id = :id AND status = 'pending'"
-        )->execute(['id' => $id, 'by' => $by]);
+        )->execute(['id' => $id, 'by' => $by, 'now' => Clock::nowSql()]);
     }
 
     /**
@@ -188,10 +189,10 @@ class DutyRequestModel
         }
         $stmt = Database::getConnection()->prepare(
             "UPDATE duty_requests
-             SET status = 'rejected', decided_by = :by, decided_at = NOW(), decision_note = :note
+             SET status = 'rejected', decided_by = :by, decided_at = :now, decision_note = :note
              WHERE id = :id AND status = 'pending' AND term_id = :term"
         );
-        $stmt->execute(['id' => $id, 'by' => $by, 'note' => $note, 'term' => $term]);
+        $stmt->execute(['id' => $id, 'by' => $by, 'note' => $note, 'term' => $term, 'now' => Clock::nowSql()]);
         return $stmt->rowCount() === 1;
     }
 
@@ -208,10 +209,10 @@ class DutyRequestModel
         }
         $stmt = Database::getConnection()->prepare(
             "UPDATE duty_requests
-             SET status = 'cancelled', decided_at = NOW()
+             SET status = 'cancelled', decided_at = :now
              WHERE id = :id AND status = 'pending' AND term_id = :term AND (requester_code = :me OR sent_by_code = :me2)"
         );
-        $stmt->execute(['id' => $id, 'term' => $term, 'me' => $staff, 'me2' => $staff]);
+        $stmt->execute(['id' => $id, 'term' => $term, 'me' => $staff, 'me2' => $staff, 'now' => Clock::nowSql()]);
         return $stmt->rowCount() === 1;
     }
 

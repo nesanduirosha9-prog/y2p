@@ -2,9 +2,11 @@
 
 namespace app\controllers;
 
+use app\core\Clock;
 use app\core\Controller;
 use app\core\Request;
 use app\core\WorkloadPrototypeData;
+use app\models\AcademicCalendar;
 use app\models\AllocationLogModel;
 use app\models\AvailabilityModel;
 use app\models\CourseWorkloadModel;
@@ -108,9 +110,10 @@ class WorkloadController extends Controller
         // and only in the current term (a past term's duties are in History).
         // History is read-only oversight, so the In-Charge sees it too.
         // An unknown or forbidden ?tab= falls back to the matrix.
+        // The order is the tab bar's: Course hours sits before History.
         $tabs = $canEdit
-            ? ['allocations', 'duties', 'free', 'history', 'hours']
-            : ['allocations', 'history', 'hours'];
+            ? ['allocations', 'duties', 'free', 'hours', 'history']
+            : ['allocations', 'hours', 'history'];
         $tab = $request->getQueryParams()['tab'] ?? 'allocations';
         // Renamed or merged tabs: old links still open the right one.
         $renamed = ['courses' => 'allocations', 'week' => 'duties', 'requests' => 'duties'];
@@ -178,7 +181,7 @@ class WorkloadController extends Controller
                 'canEdit'     => $canEdit,
                 // Dates course changes made on this page in the History tab
                 // (the day, and the Monday of its week).
-                'today'       => date('Y-m-d'),
+                'today'       => Clock::today(),
                 'week'        => $week['from'],
             ],
             'schedulerData' => $canEdit ? $this->schedulerData($term, $roster, $courses) : null,
@@ -190,13 +193,13 @@ class WorkloadController extends Controller
                 // was on a duty shows once its day has passed; removals,
                 // cancellations and course changes show at once.
                 // Only the shown term's rows (by its id).
-                'records'  => $term === null ? [] : (new AllocationLogModel())->history($term, date('Y-m-d')),
+                'records'  => $term === null ? [] : (new AllocationLogModel())->history($term, Clock::today()),
                 // The weeks the period picker steps through. The current
                 // term keeps the whole calendar (as before Phase 8); any
                 // other term gets only its own weeks, so History opens on
                 // that term's last week and cannot wander into another one.
                 'calendar' => $isCurrent || $term === null ? WorkloadPrototypeData::calendar() : self::termCalendar($term),
-                'today'    => date('Y-m-d'),
+                'today'    => Clock::today(),
                 // Only used to show names; roster() keeps inactive members,
                 // so a deactivated person's old rows still show their name.
                 'staff'    => $roster,
@@ -217,23 +220,30 @@ class WorkloadController extends Controller
         $requests = (new DutyRequestModel())->pending();
         $duties   = new DutyModel();
 
-        // How far ahead the board and its checks look: to the end of the
-        // term (the Friday of its final week, TermModel::end()), or further
-        // if a duty or a pending request runs later than that
+        // How far ahead the board and its checks look: to the term's last
+        // working day (term_end: after the exams and project evaluation,
+        // when invigilation and evaluation duties happen), or further if a
+        // duty or a pending request runs later than that
         // (DutyBoardState::range(), the same range every answer uses).
-        $until = DutyBoardState::range($term['end'], $requests)['to'];
+        $until = DutyBoardState::range($term['term_end'], $requests)['to'];
 
         return [
             'week'         => $week,
             // The weeks the board's picker steps through: this one, then each
-            // later week up to $until.
-            'weeks'        => $this->weeksFrom($week['from'], $until),
+            // later week up to $until (a break or exam week by its name).
+            'weeks'        => $this->weeksFrom($term, $week['from'], $until),
+            // The weekdays of that range that don't teach, by date: Who's
+            // free shows a break or a holiday as closed, and an exam or
+            // evaluation day without the timetable's sessions.
+            'calendarDays' => self::calendarDays($term, $week['from'], $until),
+            // Add duty: the last date it may take (the term's last working day).
+            'termEnd'      => $term['term_end'],
             'requests'     => $requests,
             // What the board draws from the allocation rules: each duty's
             // problems and usable covers, each request's "Can we fill it?"
             // (DutyBoardState, worked out with DutyAllocator). Every action's
             // answer carries it again.
-            'state'        => DutyBoardState::forBoard($term['end']),
+            'state'        => DutyBoardState::forBoard($term['term_end']),
             // From this Monday on: the board shows today onward, but the
             // earlier days of this week still count for "fewest duties this
             // week", and later duties block those dates in the request checks.
@@ -257,7 +267,7 @@ class WorkloadController extends Controller
             'rooms'        => array_map(fn($r) => ['code' => $r['code'], 'type' => $r['type'], 'capacity' => (int) $r['capacity']],
                                         (new RoomModel())->all()),
             // Duties dated before this are past: not on the board any more.
-            'today'        => date('Y-m-d'),
+            'today'        => Clock::today(),
         ];
     }
 
@@ -270,37 +280,55 @@ class WorkloadController extends Controller
      */
     private static function termCalendar(array $term): array
     {
-        $lastMonday = (new \DateTimeImmutable($term['start_date']))
-            ->modify('+' . (($term['weeks'] - 1) * 7) . ' days')
-            ->format('Y-m-d');
+        $semester = WorkloadPrototypeData::semesterOf($term);   // with its teaching Mondays
         return [
-            'current'   => $lastMonday,
-            'semesters' => [[
-                'id'    => str_replace('/', '-', $term['academic_year']) . '-S' . $term['semester'],   // '2025-26-S1', as calendar()
-                'name'  => 'Semester ' . $term['semester'],
-                'year'  => $term['academic_year'],
-                'start' => $term['start_date'],
-                'weeks' => $term['weeks'],
-            ]],
+            'current'   => end($semester['teaching']) ?: $term['start_date'],   // its last teaching week
+            'semesters' => [$semester],
         ];
     }
 
     /**
-     * The Monday-to-Friday weeks from $monday to the week $until falls in:
-     *   [['from' => '2026-11-23', 'to' => '2026-11-27', 'number' => 14, 'label' => '23 Nov – 27 Nov 2026'], …]
-     * number is the teaching week (null outside the semester).
+     * The weekdays from $from to $until that are not teaching days, by date:
+     *   ['2026-07-29' => ['working' => false, 'why' => 'Wed 29 Jul is a holiday (Esala Full Moon Poya).'],
+     *    '2026-08-24' => ['working' => true,  'why' => 'Mon 24 Aug is in the First Semester Examination, not a teaching week.']]
      */
-    private function weeksFrom(string $monday, string $until): array
+    private static function calendarDays(array $term, string $from, string $until): array
+    {
+        $out = [];
+        for ($d = new \DateTimeImmutable($from); $d->format('Y-m-d') <= $until; $d = $d->modify('+1 day')) {
+            $iso = $d->format('Y-m-d');
+            if ((int) $d->format('N') >= 6 || AcademicCalendar::isTeachingDay($term, $iso)) {
+                continue;
+            }
+            $working = AcademicCalendar::isWorkingDay($term, $iso);
+            $out[$iso] = [
+                'working' => $working,
+                'why'     => AcademicCalendar::whyNot($term, $iso, $working ? 'teaching' : 'working'),
+            ];
+        }
+        return $out;
+    }
+
+    /**
+     * The Monday-to-Friday weeks from $monday to the week $until falls in:
+     *   [['from' => '2026-07-06', 'to' => '2026-07-10', 'number' => 10, 'period' => null, 'label' => '6 Jul – 10 Jul 2026'],
+     *    ['from' => '2026-08-24', …, 'number' => null, 'period' => 'First Semester Examination', …], …]
+     * number is the teaching week; period names any other week of the term
+     * (null for a teaching week, or outside the term).
+     */
+    private function weeksFrom(array $term, string $monday, string $until): array
     {
         $weeks = [];
         $day = new \DateTimeImmutable($monday);
         while ($day->format('Y-m-d') <= $until) {
             $friday  = $day->modify('+4 days');
-            $info    = WorkloadPrototypeData::weekInfo($day->format('Y-m-d'));
+            $week    = AcademicCalendar::week($term, $day->format('Y-m-d'));
             $weeks[] = [
                 'from'   => $day->format('Y-m-d'),
                 'to'     => $friday->format('Y-m-d'),
-                'number' => $info['number'] ?? null,
+                'number' => $week['number'] ?? null,
+                'period' => $week !== null && $week['number'] === null
+                    ? ($week['name'] ?? AcademicCalendar::LABELS[$week['kind']]) : null,
                 'label'  => $day->format('j M') . ' – ' . $friday->format('j M Y'),
             ];
             $day = $day->modify('+7 days');

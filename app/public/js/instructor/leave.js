@@ -196,7 +196,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const cancelBtn = document.getElementById('cancelLeaveModal');
     if (!panel || !openBtn) { renderAll(); return; }
 
-    let viewDate = new Date();
+    // The server's today (app\core\Clock), not the browser's: a demo or test
+    // date must open on its own month.
+    let viewDate = new Date(TODAY + 'T00:00:00');
     let selectedDates = [];
     let isPartialDay = false;
     let perDayCover = {}; // { 'YYYY-MM-DD': { code: 'MKO', name: 'Mr. Kojo Amoah' } }
@@ -576,7 +578,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (timeRow) timeRow.hidden = !isPartialDay;
 
         // Open the calendar on the request's first month when editing.
-        viewDate = editingId ? new Date(rec.start_date + 'T00:00:00') : new Date();
+        viewDate = new Date((editingId ? rec.start_date : TODAY) + 'T00:00:00');
         renderCalendar();
         renderSelectedChips();
         renderPerDayCoverCards();

@@ -50,6 +50,7 @@ use app\controllers\coordinator\LeaveRequestsController;
 use app\controllers\coordinator\AllocationsController;
 use app\controllers\coordinator\DutyBoardController;
 use app\controllers\coordinator\DutyDecisionsController;
+use app\controllers\coordinator\CalendarController;
 use app\controllers\instructor\DutyRequestsController;
 
 use app\controllers\in_charge\AccountsController;
@@ -407,13 +408,26 @@ $router->put('/leave/{id}', function (Request $request, Response $response, arra
 $router->delete('/leave/{id}', function (Request $request, Response $response, array $params) {
     return (new LeaveController())->destroy($request, $response, $params);
 });
-// Everyone's leave, read-only — Coordinator / In-Charge. An exact path, so
+// The instructors' leave, read-only — Coordinator / In-Charge. An exact path, so
 // no {id} route can shadow it (Router tries exact matches first).
 $router->get('/leave/requests', function (Request $request, Response $response) {
     return (new LeaveRequestsController())->index($request);
 });
 $router->get('/requests', function (Request $request, Response $response) {
     return (new RequestsController())->index($request);
+});
+
+// --- Academic Calendar (Phase 9, step 1b) — Coordinator / In-Charge ---------
+// The semester's weeks (teaching, breaks, exams …) and holidays: the page, a
+// preview of what a change does, and the save (JSON).
+$router->get('/calendar', function (Request $request, Response $response) {
+    return (new CalendarController())->index($request);
+});
+$router->post('/calendar/{term}/preview', function (Request $request, Response $response, array $params) {
+    return (new CalendarController())->preview($request, $response, $params);
+});
+$router->put('/calendar/{term}', function (Request $request, Response $response, array $params) {
+    return (new CalendarController())->save($request, $response, $params);
 });
 
 // --- Notifications ---------------------------------------------------------

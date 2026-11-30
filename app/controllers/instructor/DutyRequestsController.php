@@ -3,10 +3,12 @@
 namespace app\controllers\instructor;
 
 use app\controllers\WorkloadGuards;
+use app\core\Clock;
 use app\core\Controller;
 use app\core\Database;
 use app\core\Request;
 use app\core\Response;
+use app\models\AcademicCalendar;
 use app\models\AvailabilityModel;
 use app\models\CourseWorkloadModel;
 use app\models\DutyModel;
@@ -68,13 +70,16 @@ class DutyRequestsController extends Controller
         $s = $this->findSession($response, strtoupper((string) ($q['course'] ?? '')), (string) ($q['day'] ?? ''), (string) ($q['start'] ?? ''));
         $lecturer = $this->requesterFor($response, $s['course']);
 
-        // The session's dates: every such weekday from today to the semester end.
+        // The session's dates: every such weekday from today to the end of
+        // the teaching weeks that is a teaching day. A break, a vacation or a
+        // holiday has no session to ask help for (AcademicCalendar).
         $dates = [];
-        $day = new \DateTimeImmutable('today');
+        $day = new \DateTimeImmutable(Clock::today());
         $end = $term['end'];
         while ($day->format('Y-m-d') <= $end) {
-            if (strtolower($day->format('D')) === $s['day']) {
-                $dates[] = $day->format('Y-m-d');
+            $iso = $day->format('Y-m-d');
+            if (strtolower($day->format('D')) === $s['day'] && AcademicCalendar::isTeachingDay($term, $iso)) {
+                $dates[] = $iso;
             }
             $day = $day->modify('+1 day');
         }
@@ -137,7 +142,8 @@ class DutyRequestsController extends Controller
         }
 
         // Dates: at least one; each a real date, on the session's weekday,
-        // from today to the semester end; no repeats.
+        // from today to the end of the teaching weeks, a teaching day (not a
+        // break or a holiday); no repeats.
         $dates = $body['dates'] ?? null;
         if (!is_array($dates) || $dates === []) {
             $this->bad($response, 'Tick at least one date.');
@@ -146,8 +152,12 @@ class DutyRequestsController extends Controller
         foreach ($dates as $date) {
             $d = is_string($date) ? \DateTimeImmutable::createFromFormat('!Y-m-d', $date) : false;
             if ($d === false || $d->format('Y-m-d') !== $date || strtolower($d->format('D')) !== $s['day']
-                || $date < date('Y-m-d') || $date > $end) {
+                || $date < Clock::today() || $date > $end) {
                 $this->bad($response, 'Every date must be a ' . DutyModel::WEEKDAYS[$s['day']] . ' this session runs on, from today to the end of the semester.');
+            }
+            $closed = AcademicCalendar::whyNot($term, $date, 'teaching');
+            if ($closed !== null) {
+                $this->bad($response, $closed . ' The session does not run then.');
             }
         }
         if (count(array_unique($dates)) !== count($dates)) {

@@ -1,9 +1,9 @@
 // leave_requests.js — the Leave Requests page (Coordinator / In-Charge).
 //
-// Read-only. Renders everyone's leave from the #leaveData payload
-// (LeaveRequestsController::index() -> LeaveRequestModel::all()) into two
-// tabs, each with its own copy of the same filters (search, rank, type, date
-// range):
+// Read-only. Renders the instructors' leave from the #leaveData payload
+// (LeaveRequestsController::index() -> LeaveRequestModel::forInstructors())
+// into two tabs, each with its own copy of the same filters (search, type,
+// date range). Leave is for instructors only, so there is no rank filter:
 //   upcoming  last day is today or later — soonest first
 //   history   fully passed — most recent first
 // Cells come from js/leave_cells.js, shared with the member's own Leave page.
@@ -30,10 +30,9 @@
             empty: 'No past leave recorded yet.',
         },
     };
-    const BLANK = { q: '', rank: 'all', type: 'all', from: '', to: '' };
+    const BLANK = { q: '', type: 'all', from: '', to: '' };
 
     function matches(r, f) {
-        if (f.rank !== 'all' && r.requester_rank !== f.rank) return false;
         if (f.type !== 'all' && r.leave_type !== f.type) return false;
         // Overlap with the picked range, not containment.
         if (f.from && r.end_date < f.from) return false;

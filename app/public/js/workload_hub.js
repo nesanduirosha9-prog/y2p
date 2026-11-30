@@ -10,7 +10,7 @@
 (function () {
     const hub = document.getElementById('wmHub');
     const bar = document.getElementById('hubTabs');
-    if (!hub || !bar) return;   // In-Charge: one tab, no bar
+    if (!hub || !bar) return;   // a page with one tab has no bar
 
     function show(tab) {
         bar.querySelectorAll('[data-tab]').forEach(b => {

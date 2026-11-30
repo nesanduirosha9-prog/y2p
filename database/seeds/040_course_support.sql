@@ -43,9 +43,9 @@
 -- this and puts the archived term's rows back).
 DELETE FROM course_support;
 
--- Every row belongs to the CURRENT term, Semester 1 2026/27 (seed 030); the
--- archived 2025/26 term's rows are in seed 046.
-SET @term = (SELECT id FROM terms WHERE academic_year = '2026/27' AND semester = 1);
+-- Every row belongs to the CURRENT term, Semester 1 2025/26 (seed 030); the
+-- archived 2024/25 term's rows are in seed 046.
+SET @term = (SELECT id FROM terms WHERE academic_year = '2025/26' AND semester = 1);
 
 INSERT INTO course_support
     (term_id, course_code, support_type, target_staff, lecture_hours, coursework_hours, students, tal_code, tal_share, set_by)

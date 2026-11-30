@@ -2,9 +2,11 @@
 
 namespace app\controllers\instructor;
 
+use app\core\Clock;
 use app\core\Controller;
 use app\core\Request;
 use app\core\WorkloadPrototypeData;
+use app\models\AcademicCalendar;
 use app\models\CourseWorkloadModel;
 use app\models\WorkloadRules;
 use app\models\DutyModel;
@@ -79,7 +81,7 @@ class WorkloadController extends Controller
         if ($term !== null) {
             $courses = (new CourseWorkloadModel())->forStaff($me, $term);
             $dutyModel = new DutyModel();
-            $until  = max($term['end'], $dutyModel->lastDate() ?? '');
+            $until  = max($term['term_end'], $dutyModel->lastDate() ?? '');
             $duties = array_values(array_filter($dutyModel->forStaff($me, $term['start_date'], $until),
                                                 fn($d) => $d['term_id'] === $term['id']));
         }
@@ -212,6 +214,9 @@ class WorkloadController extends Controller
             'assignedCourses' => $courses,
             'duties' => $duties,
             'evaluationHistory' => $evaluationHistory,
+            // Leave is for instructors only: the In-Charge (a senior) may open
+            // this page, but gets no "Manage leave" link.
+            'canTakeLeave' => $academicRank === 'junior',
             'overview' => $this->overview($me, $term, $courses, $duties, $evaluationHistory),
             // The term picker and banner (views/components/term_picker.php):
             // published and archived terms only.
@@ -239,23 +244,22 @@ class WorkloadController extends Controller
         // No published term: a term of 0 weeks that ended yesterday, so every
         // date check below is simply false.
         $term ??= ['id' => null, 'status' => 'none', 'label' => 'No semester is published',
-                   'start_date' => date('Y-m-d'), 'weeks' => 0, 'end' => date('Y-m-d', strtotime('-1 day'))];
+                   'start_date' => Clock::today(), 'weeks' => 0,
+                   'end' => Clock::daysFromToday(-1), 'term_end' => Clock::daysFromToday(-1)];
         $start = new \DateTimeImmutable($term['start_date']);
-        $end   = new \DateTimeImmutable($term['end']);   // Friday of the last week (TermModel::end())
-        $today = new \DateTimeImmutable('today');
+        $end   = new \DateTimeImmutable($term['term_end']);   // its last working day (exams, evaluation included)
+        $today = new \DateTimeImmutable(Clock::today());
         $todayIso = $today->format('Y-m-d');
 
         // Finished teaching weeks: a week counts once its Friday has passed
-        // (every week, for a past term).
-        $weeksDone = 0;
-        for ($w = 0; $w < $term['weeks']; $w++) {
-            if ($start->modify('+' . ($w * 7 + 4) . ' days') < $today) {
-                $weeksDone++;
-            }
-        }
-        // "Week 14": only the current term has a this-week.
+        // (every week, for a past term). Breaks don't count (AcademicCalendar).
+        $weeksDone = AcademicCalendar::weeksDone($term, $todayIso);
+        // "Week 7", or "Mid Semester Break" / "Exams": only the current term
+        // has a this-week.
         $info = $term['status'] === 'published' ? WorkloadPrototypeData::weekInfo($todayIso) : null;
-        $inSemester = fn(string $iso) => $iso >= $term['start_date'] && $iso <= $term['end'];
+        $period = $term['status'] === 'published' && $info === null ? AcademicCalendar::label($term, $todayIso) : null;
+        // Leave and covers count up to the term's last working day.
+        $inSemester = fn(string $iso) => $iso >= $term['start_date'] && $iso <= $term['term_end'];
         // '09:30' -> 9.5
         $hourOf = fn(string $hhmm) => (int) substr($hhmm, 0, 2) + (int) substr($hhmm, 3, 2) / 60;
 
@@ -271,8 +275,8 @@ class WorkloadController extends Controller
                 continue;
             }
             foreach ($days as $d) {
-                if ($d['date'] >= $todayIso) {
-                    continue;               // not missed yet
+                if ($d['date'] >= $todayIso || !AcademicCalendar::isTeachingDay($term, $d['date'])) {
+                    continue;               // not missed yet, or no session ran that day
                 }
                 $weekday = strtolower((new \DateTimeImmutable($d['date']))->format('D'));
                 foreach ($courses as $i => $c) {
@@ -377,6 +381,7 @@ class WorkloadController extends Controller
         return [
             'semester'     => $term['label'],
             'week'         => $info['number'] ?? null,
+            'period'       => $period,
             'weeks'        => $term['weeks'],
             'weeksDone'    => $weeksDone,
             'dates'        => $start->format('j M') . ' – ' . $end->format('j M Y'),

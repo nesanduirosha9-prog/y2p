@@ -31,7 +31,7 @@ class DutyBoardState
 {
     /**
      * The board's range: ['from' => this Monday, 'to' => the last day the board can show].
-     * $termEnd is the current term's last teaching day.
+     * $termEnd is the current term's last working day (TermModel term_end: exams and project evaluation included).
      */
     public static function range(string $termEnd, array $requests): array
     {

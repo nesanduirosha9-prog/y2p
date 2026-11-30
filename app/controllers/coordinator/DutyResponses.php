@@ -2,6 +2,7 @@
 
 namespace app\controllers\coordinator;
 
+use app\core\Clock;
 use app\core\Response;
 use app\models\DutyModel;
 use app\models\TermModel;
@@ -64,7 +65,7 @@ trait DutyResponses
         // still say so. The page then keeps its last state and asks for a
         // reload (scheduler.js applyServer()); the error goes to the PHP log.
         try {
-            return DutyBoardState::forBoard(TermModel::current()['end'] ?? date('Y-m-d'));
+            return DutyBoardState::forBoard(TermModel::current()['term_end'] ?? Clock::today());
         } catch (\Throwable $e) {
             error_log('DutyBoardState after a saved change: ' . $e->getMessage());
             return null;

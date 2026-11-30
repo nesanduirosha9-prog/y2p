@@ -230,6 +230,22 @@ body {
     gap: 8px;
 }
 
+/* "Demo date: Wed 8 Jul 2026": shown only when the app runs on a set date
+   (app\core\Clock, DEMO_TODAY in config.php). */
+.demo-date-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--color-warning);
+    color: #92400e;
+    background: #fffbeb;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
 /* .icon-btn / .icon-btn-dot now shared via components.css */
 
 /* Profile chip + its menu — see views/components/user_chip.php. */

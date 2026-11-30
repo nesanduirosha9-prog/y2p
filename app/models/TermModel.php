@@ -2,6 +2,7 @@
 
 namespace app\models;
 
+use app\core\Clock;
 use app\core\Database;
 use app\services\WorkloadNotifier;
 use PDO;
@@ -17,14 +18,19 @@ use PDO;
 //   current()         the published term, the one every page uses
 //   find() / all()    one term / every term, newest first
 //   pick()            the term a page shows for ?term=<id> (term pickers)
-//   label() / end()   "Semester 1 2026/27" / its last teaching day
+//   label() / end()   "Semester 1 2025/26" / its last teaching day
+//   termEnd()         its last working day (after the exams and evaluation)
 //   assertWritable()  the guard every Workload writer calls first
 //   publish()         makes a draft the current term (old one -> archived)
 //
 // Every method returns a term in the same shape (see shape()):
-//   ['id' => '…', 'academic_year' => '2026/27', 'semester' => 1,
-//    'start_date' => '2026-08-24', 'weeks' => 15, 'status' => 'published',
-//    'label' => 'Semester 1 2026/27', 'end' => '2026-12-04']
+//   ['id' => '…', 'academic_year' => '2025/26', 'semester' => 1,
+//    'start_date' => '2026-04-27', 'weeks' => 15, 'status' => 'published',
+//    'label' => 'Semester 1 2025/26', 'end' => '2026-08-14',
+//    'term_end' => '2026-10-02']
+// `end` and `term_end` come from the term's academic calendar
+// (AcademicCalendar, term_periods): teaching may be split by breaks, and
+// study leave, exams and project evaluation follow it.
 //
 // All static: there is one list of terms for the whole app, and callers ask
 // "which term is it?" from many places (models, controllers, the fixture
@@ -111,16 +117,22 @@ class TermModel
     }
 
     /**
-     * The term's last teaching day ('YYYY-MM-DD'): the Friday of its final
-     * week. Week 1 starts on start_date (a Monday), so the final week starts
-     * (weeks - 1) * 7 days later and its Friday is 4 days after that:
-     * start + weeks*7 - 3 days.
+     * The term's last teaching day ('YYYY-MM-DD'): the Friday of its last
+     * teaching week, from its academic calendar (breaks skipped). A term with
+     * no calendar: start + weeks*7 - 3 days, the Friday of week `weeks`.
      */
     public static function end(array $term): string
     {
-        return (new \DateTimeImmutable($term['start_date']))
-            ->modify('+' . ((int) $term['weeks'] * 7 - 3) . ' days')
-            ->format('Y-m-d');
+        return AcademicCalendar::teachingEnd($term);
+    }
+
+    /**
+     * The term's last working day: the Friday of its last teaching, study
+     * leave, exam or project evaluation week. Duties may be booked up to it.
+     */
+    public static function termEnd(array $term): string
+    {
+        return AcademicCalendar::termEnd($term);
     }
 
     /**
@@ -207,9 +219,9 @@ class TermModel
                     ->execute(['id' => $old['id']]);
             }
             $pdo->prepare(
-                "UPDATE terms SET status = 'published', decided_by = :by, published_at = NOW(), return_reason = NULL
+                "UPDATE terms SET status = 'published', decided_by = :by, published_at = :now, return_reason = NULL
                  WHERE id = :id"
-            )->execute(['by' => $by, 'id' => $id]);
+            )->execute(['by' => $by, 'id' => $id, 'now' => Clock::nowSql()]);
 
             if ($ownTransaction) {
                 $pdo->commit();
@@ -231,6 +243,13 @@ class TermModel
         }
     }
 
+    /** Read the current term afresh next time (after a write that changes it: its calendar, its weeks). */
+    public static function forget(): void
+    {
+        self::$currentLoaded = false;
+        self::$current = null;
+    }
+
     /** A terms row as every method returns it: numbers as ints, plus label and end. */
     private static function shape(array $row): array
     {
@@ -244,8 +263,9 @@ class TermModel
             'copied_from_id' => $row['copied_from_id'],
             'published_at'   => $row['published_at'],
         ];
-        $term['label'] = self::label($term);
-        $term['end']   = self::end($term);
+        $term['label']    = self::label($term);
+        $term['end']      = self::end($term);
+        $term['term_end'] = self::termEnd($term);
         return $term;
     }
 }

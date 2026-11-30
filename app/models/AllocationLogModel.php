@@ -2,6 +2,7 @@
 
 namespace app\models;
 
+use app\core\Clock;
 use app\core\Database;
 use app\core\Uuid;
 use PDO;
@@ -50,13 +51,15 @@ class AllocationLogModel
 
         // + keeps the left side's keys: the values given in $r win, and any
         // optional column $r did not mention falls back to NULL.
-        $params = ['id' => Uuid::v4()] + $r + $optional;
+        // occurred_at from the Clock (not the column's default), so a change
+        // made on a demo or test date is filed under that date's week.
+        $params = ['id' => Uuid::v4(), 'occurred_at' => Clock::nowSqlMicro()] + $r + $optional;
 
         Database::getConnection()->prepare(
-            "INSERT INTO allocation_log (id, term_id, term_label, kind, event_date, staff_code, how, note,
+            "INSERT INTO allocation_log (id, occurred_at, term_id, term_label, kind, event_date, staff_code, how, note,
                     course_code, course_name, lecturer_code, lecturer_name, title,
                     start_hour, duration_hours, duty_id, actor_code)
-             VALUES (:id, :term_id, :term_label, :kind, :event_date, :staff_code, :how, :note,
+             VALUES (:id, :occurred_at, :term_id, :term_label, :kind, :event_date, :staff_code, :how, :note,
                     :course_code, :course_name, :lecturer_code, :lecturer_name, :title,
                     :start_hour, :duration_hours, :duty_id, :actor_code)"
         )->execute($params);

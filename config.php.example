@@ -25,6 +25,12 @@ define('SMTP_APP_PASSWORD', '');
 // — signup, forgot password, role handover and staff invites all switch over.
 define('DEMO_AUTH', true);
 
+// Demo date (optional): Workload, Leave and the duties run as if today were
+// this date (app/core/Clock.php), and the top bar says "Demo date: ...".
+// The seeds follow it too (re-seed after changing it). Leave it commented
+// out to use the real date. Sign-in and OTP codes always use the real clock.
+// define('DEMO_TODAY', '2026-07-08');
+
 // Only addresses on this domain may sign up.
 define('STAFF_EMAIL_DOMAIN', 'ucsc.cmb.ac.lk');
 

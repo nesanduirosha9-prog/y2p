@@ -39,7 +39,7 @@
             const verdict = gone
                 ? '<span class="pill pill-muted" title="Approved, rejected or withdrawn since this page loaded">Already decided: reload</span>'
                 : fatal
-                ? `<span class="pill pill-danger" title="${esc(fatal.fatal)}">Weekend</span>`
+                ? `<span class="pill pill-danger" title="${esc(fatal.fatal)}">${/weekend/i.test(fatal.fatal) ? 'Weekend' : 'Not a working day'}</span>`
                 : !short.length
                     ? `<span class="pill pill-active">${n > 1 ? 'Fills all ' + n + ' dates' : 'Fills all ' + r.headcount}</span>`
                     : n > 1

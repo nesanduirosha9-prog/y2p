@@ -2,6 +2,7 @@
 
 namespace app\controllers\instructor;
 
+use app\core\Clock;
 use app\core\Controller;
 use app\core\Request;
 use app\core\Response;
@@ -10,9 +11,11 @@ use app\models\NotificationModel;
 use DateTime;
 use PDOException;
 
-// LeaveController (academic staff): the personal "Leave" page and its CRUD.
+// LeaveController (instructors): the personal "Leave" page and its CRUD.
 // Leave is approved on paper outside the system; saving here only records it
 // (for history and workload planning), so there is no approval step.
+// Leave is for instructors (academic_rank 'junior') only: lecturers, the
+// In-Charge included, are sent to My Courses, and their JSON calls get 403.
 // 1. index()   — GET /leave, the member's own leave + who may cover them.
 // 2. store()   — POST /leave, records leave with a cover per day.
 // 3. update()  — PUT /leave/{id}, edits it before its first day.
@@ -39,6 +42,11 @@ class LeaveController extends Controller
         if ($denied !== null) {
             return $denied;
         }
+        // Lecturers have no Leave page: to their own page, as My Workload does.
+        if (!self::isInstructor()) {
+            $this->redirect('/courses');
+            return '';
+        }
 
         $me = $_SESSION['staff_code'];
         $leave = new LeaveRequestModel();
@@ -53,7 +61,7 @@ class LeaveController extends Controller
             'tab' => $tab,
             'notificationCount' => (new NotificationModel())->unreadCount($me),
             'leaveData' => [
-                'today' => date('Y-m-d'),
+                'today' => Clock::today(),
                 'rank' => $_SESSION['academic_rank'] ?? null,
                 'records' => $leave->forRequester($me),
                 'covers' => $leave->coverCandidates($me),
@@ -64,7 +72,7 @@ class LeaveController extends Controller
     /** POST /leave */
     public function store(Request $request, Response $response)
     {
-        if (!$this->guardJson($response, 'role', 'academic_staff')) {
+        if (!$this->guardInstructor($response)) {
             return;
         }
 
@@ -97,7 +105,7 @@ class LeaveController extends Controller
     /** PUT /leave/{id} */
     public function update(Request $request, Response $response, array $params = [])
     {
-        if (!$this->guardJson($response, 'role', 'academic_staff')) {
+        if (!$this->guardInstructor($response)) {
             return;
         }
 
@@ -136,7 +144,7 @@ class LeaveController extends Controller
     /** DELETE /leave/{id} — cancelling a request deletes it. */
     public function destroy(Request $request, Response $response, array $params = [])
     {
-        if (!$this->guardJson($response, 'role', 'academic_staff')) {
+        if (!$this->guardInstructor($response)) {
             return;
         }
 
@@ -155,6 +163,29 @@ class LeaveController extends Controller
     }
 
     // --- internals -----------------------------------------------------------
+
+    /** Is the signed-in member an instructor (junior)? Only they take leave. */
+    private static function isInstructor(): bool
+    {
+        return ($_SESSION['academic_rank'] ?? null) === 'junior';
+    }
+
+    /**
+     * The JSON actions' guard: signed in as academic staff (401 otherwise,
+     * from guardJson()), and an instructor (403: a lecturer is known, but
+     * leave is not theirs to record).
+     */
+    private function guardInstructor(Response $response): bool
+    {
+        if (!$this->guardJson($response, 'role', 'academic_staff')) {
+            return false;
+        }
+        if (!self::isInstructor()) {
+            $response->json(['success' => false, 'message' => 'Leave is for instructors.'], 403);
+            return false;
+        }
+        return true;
+    }
 
     /**
      * Validates the JSON body shared by store() and update().
@@ -193,7 +224,7 @@ class LeaveController extends Controller
         }
 
         $covers = array_column($leave->coverCandidates($me), 'name', 'code');
-        $today = date('Y-m-d');
+        $today = Clock::today();
         $days = [];
         foreach ($rawDays as $day) {
             $date = is_array($day) ? (string)($day['date'] ?? '') : '';

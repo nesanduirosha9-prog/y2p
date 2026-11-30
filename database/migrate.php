@@ -23,6 +23,16 @@ if (!file_exists($configPath)) {
 }
 require $configPath;
 
+// The app's Clock (DEMO_TODAY / APP_TODAY): checked now, so a wrong date
+// stops the run before any migration is applied. The seeds use it below.
+require_once __DIR__ . '/../app/core/Clock.php';
+try {
+    \app\core\Clock::overriddenDate();
+} catch (\RuntimeException $e) {
+    fwrite(STDERR, $e->getMessage() . "\n");
+    exit(1);
+}
+
 $host   = defined('DB_HOST') ? DB_HOST : '127.0.0.1';
 $user   = defined('DB_USER') ? DB_USER : 'root';
 $pass   = defined('DB_PASS') ? DB_PASS : '';
@@ -107,6 +117,18 @@ foreach ($migrations as $file) {
 echo $ran ? "Applied $ran migration(s).\n" : "Nothing to migrate.\n";
 
 if ($seed || $fresh) {
+    // The seeds' dates (CURDATE(), NOW() - INTERVAL ...) follow the app's
+    // Clock: with a demo or test date set (DEMO_TODAY / APP_TODAY), MariaDB's
+    // session clock is moved to that date, so every seed sees the same
+    // "today" the app will. The department's timezone first, as in
+    // bootstrap.php and Database::init(), so the date can't slip at midnight.
+    date_default_timezone_set('Asia/Colombo');
+    $pdo->exec("SET time_zone = '" . date('P') . "'");
+    if (\app\core\Clock::isOverridden()) {
+        $pdo->exec('SET timestamp = ' . \app\core\Clock::now()->format('U.u'));
+        echo "\nSeeding with today = " . \app\core\Clock::today() . " (the app's Clock).";
+    }
+
     $seeds = glob(__DIR__ . '/seeds/*.sql');
     sort($seeds);
     echo "\nSeeding (" . count($seeds) . "):\n";

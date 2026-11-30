@@ -4,11 +4,13 @@ namespace app\controllers\coordinator;
 
 use PDO;
 use app\controllers\WorkloadGuards;
+use app\core\Clock;
 use app\core\Controller;
 use app\core\Database;
 use app\core\Request;
 use app\core\Response;
 use app\core\WorkloadPrototypeData;
+use app\models\AcademicCalendar;
 use app\models\CourseWorkloadModel;
 use app\models\DutyModel;
 use app\models\RoomModel;
@@ -91,7 +93,7 @@ class DutyBoardController extends Controller
         if ($term === null) {
             return;
         }
-        $rows = DutyBoardState::candidates($term['end'], $params['id'] ?? '', (new CourseWorkloadModel())->roster());
+        $rows = DutyBoardState::candidates($term['term_end'], $params['id'] ?? '', (new CourseWorkloadModel())->roster());
         if ($rows === null) {
             $response->json(['success' => false, 'message' => 'Duty not found.'], 404);
             return;
@@ -164,7 +166,7 @@ class DutyBoardController extends Controller
             }
             $week = ['from' => $asked, 'to' => $monday->modify('+4 days')->format('Y-m-d')];
         }
-        $today = date('Y-m-d');
+        $today = Clock::today();
         $from  = max($today, $week['from']);
 
         // The duties to work on, in date/time order. Empty if the week is over.
@@ -455,12 +457,18 @@ class DutyBoardController extends Controller
 
         $date = $this->text($body, 'date');
         $day  = \DateTimeImmutable::createFromFormat('!Y-m-d', $date);
-        if ($day === false || $day->format('Y-m-d') !== $date
-            || DutyAllocator::weekdayKey($date) === null || $date < date('Y-m-d') || $date > $term['end']) {
-            // The same window a request may ask for: a duty dated after the
-            // semester would be filed under this term but happen in the next.
-            $response->json(['success' => false, 'message' => 'Pick a weekday from today to the end of the semester ('
-                . (new \DateTimeImmutable($term['end']))->format('D j M') . ').'], 400);
+        if ($day === false || $day->format('Y-m-d') !== $date || $date < Clock::today() || $date > $term['term_end']) {
+            // Up to the term's last working day (exam and evaluation weeks
+            // included): a duty dated later would be filed under this term
+            // but happen in the next.
+            $response->json(['success' => false, 'message' => 'Pick a working day from today to the end of the semester ('
+                . (new \DateTimeImmutable($term['term_end']))->format('D j M') . ').'], 400);
+            return;
+        }
+        // A weekend, a holiday, a break or a vacation: nobody works then.
+        $closed = AcademicCalendar::whyNot($term, $date, 'working');
+        if ($closed !== null) {
+            $response->json(['success' => false, 'message' => $closed . ' Pick a working day.'], 400);
             return;
         }
 
@@ -590,7 +598,7 @@ class DutyBoardController extends Controller
         if ($duty === null) {
             $response->json(['success' => false, 'message' => 'Duty not found.'], 404);
         }
-        if ($duty['date'] < date('Y-m-d')) {
+        if ($duty['date'] < Clock::today()) {
             $response->json(['success' => false, 'message' => 'That duty is in the past.'], 409);
         }
         if ($duty['term_id'] !== (TermModel::current()['id'] ?? null)) {

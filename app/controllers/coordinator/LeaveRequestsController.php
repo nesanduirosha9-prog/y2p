@@ -2,6 +2,7 @@
 
 namespace app\controllers\coordinator;
 
+use app\core\Clock;
 use app\core\Controller;
 use app\core\Request;
 use app\models\LeaveRequestModel;
@@ -9,8 +10,9 @@ use app\models\NotificationModel;
 
 // LeaveRequestsController: the "Leave Requests" page in the Administration
 // nav, just under Workload. Read-only — leave is approved on paper outside
-// the system, so this page is the department's record of who is (and was)
-// away, used to plan workload around it.
+// the system, so this page is the department's record of which instructors
+// are (and were) away, used to plan workload around it. Leave is for
+// instructors only, so there are no lecturers on it.
 //   index() — GET /leave/requests[?tab=upcoming|history]
 //     upcoming  leave whose last day is today or later
 //     history   leave that has fully passed
@@ -45,8 +47,8 @@ class LeaveRequestsController extends Controller
             'tab' => $tab,
             // Rendered client-side by js/leave_requests.js.
             'leaveData' => [
-                'today' => date('Y-m-d'),
-                'records' => (new LeaveRequestModel())->all(),
+                'today' => Clock::today(),
+                'records' => (new LeaveRequestModel())->forInstructors(),
             ],
         ]);
     }

@@ -65,14 +65,14 @@ $panel = fn(string ...$t) => in_array($tab, $t, true) ? '' : 'hidden';
             <span>Who's free</span>
         </button>
         <?php endif; ?>
-        <button type="button" class="sched-nav-tab" data-tab="history" role="tab">
-            <i class="fa-solid fa-clock-rotate-left"></i>
-            <span>History</span>
-        </button>
-        <!-- Last: set up once a semester (weekly hours, students, TAL), not used every day -->
+        <!-- Before History (after Who's free for the Coordinator): the hours behind the Allocations figures -->
         <button type="button" class="sched-nav-tab" data-tab="hours" role="tab">
             <i class="fa-solid fa-clock"></i>
             <span>Course hours</span>
+        </button>
+        <button type="button" class="sched-nav-tab" data-tab="history" role="tab">
+            <i class="fa-solid fa-clock-rotate-left"></i>
+            <span>History</span>
         </button>
     </nav>
     <?php endif; ?>

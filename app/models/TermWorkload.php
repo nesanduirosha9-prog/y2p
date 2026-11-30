@@ -2,6 +2,7 @@
 
 namespace app\models;
 
+use app\core\Clock;
 use app\services\WorkloadNotifier;
 use PDO;
 
@@ -83,11 +84,11 @@ class TermWorkload
             }
             $cancel = $pdo->prepare(
                 "UPDATE duty_requests
-                 SET status = 'cancelled', decided_at = NOW(),
+                 SET status = 'cancelled', decided_at = :now,
                      decision_note = 'The semester ended before it was decided.'
                  WHERE term_id = :term AND status = 'pending'"
             );
-            $cancel->execute(['term' => $old['id']]);
+            $cancel->execute(['term' => $old['id'], 'now' => Clock::nowSql()]);
             $done['cancelled'] = $cancel->rowCount();
         }
 

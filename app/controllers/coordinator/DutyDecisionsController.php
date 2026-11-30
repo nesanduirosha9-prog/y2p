@@ -3,10 +3,12 @@
 namespace app\controllers\coordinator;
 
 use app\controllers\WorkloadGuards;
+use app\core\Clock;
 use app\core\Controller;
 use app\core\Database;
 use app\core\Request;
 use app\core\Response;
+use app\models\AcademicCalendar;
 use app\models\DutyModel;
 use app\models\DutyRequestModel;
 use app\services\DutyAllocator;
@@ -66,7 +68,7 @@ class DutyDecisionsController extends Controller
         // The allocator needs every week the requests run in.
         $requests = (new DutyRequestModel())->pending();
         $wanted   = array_values(array_filter($requests, fn($r) => in_array($r['id'], $ids, true)));
-        $from = date('Y-m-d');
+        $from = Clock::today();
         $to   = $from;
         foreach ($wanted as $r) {
             foreach ($r['dates'] as $date) {
@@ -92,19 +94,20 @@ class DutyDecisionsController extends Controller
                     $skipped[] = 'A request was already decided, so it was skipped.';
                     continue;
                 }
-                // Only the dates from today to the end of the semester, on a
-                // weekday. A date that has passed while the request waited, or
-                // one after the semester (the panel refuses those; an old
-                // request may still have one), is simply not booked.
-                $semesterEnd = $term['end'];
+                // Only the request's teaching days from today on: a request is
+                // for one of the course's sessions, which run only on teaching
+                // days (AcademicCalendar). A date that has passed while the
+                // request waited, or that became a break or a holiday since
+                // (the panel refuses those; an old request may still have
+                // one), is simply not booked.
                 $dates = array_values(array_filter($req['dates'],
-                    fn($d) => $d >= date('Y-m-d') && $d <= $semesterEnd && DutyAllocator::weekdayKey($d) !== null));
+                    fn($d) => $d >= Clock::today() && AcademicCalendar::isTeachingDay($term, $d)));
                 if ($dates === []) {
-                    $skipped[] = $req['duty'] . ' has no date left between today and the end of the semester, so it was skipped.';
+                    $skipped[] = $req['duty'] . ' has no teaching day left between today and the end of the teaching weeks, so it was skipped.';
                     continue;
                 }
                 if (count($dates) < count($req['dates'])) {
-                    $skipped[] = $req['duty'] . ': ' . (count($req['dates']) - count($dates)) . ' of its dates had passed or fall after the semester, so only '
+                    $skipped[] = $req['duty'] . ': ' . (count($req['dates']) - count($dates)) . ' of its dates had passed or are no longer teaching days, so only '
                         . count($dates) . ' ' . (count($dates) === 1 ? 'was' : 'were') . ' booked.';
                 }
 

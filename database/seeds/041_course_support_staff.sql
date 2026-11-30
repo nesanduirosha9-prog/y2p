@@ -39,9 +39,9 @@
 -- row first.
 DELETE FROM course_support_staff;
 
--- Every row belongs to the CURRENT term, Semester 1 2026/27 (seed 030); the
--- archived 2025/26 term's rows are in seed 046.
-SET @term = (SELECT id FROM terms WHERE academic_year = '2026/27' AND semester = 1);
+-- Every row belongs to the CURRENT term, Semester 1 2025/26 (seed 030); the
+-- archived 2024/25 term's rows are in seed 046.
+SET @term = (SELECT id FROM terms WHERE academic_year = '2025/26' AND semester = 1);
 
 INSERT INTO course_support_staff (term_id, course_code, staff_code, note, assigned_by)
 SELECT @term, v.course, v.staff, v.note, 'MKA'

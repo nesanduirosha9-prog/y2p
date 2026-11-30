@@ -2,6 +2,7 @@
 
 namespace app\models;
 
+use app\core\Clock;
 use app\core\Database;
 use app\services\WorkloadNotifier;
 use PDO;
@@ -456,7 +457,7 @@ class AllocationWriter
             'term_id'       => $snap['term_id'],
             'term_label'    => $snap['term_label'],
             'kind'          => 'course',
-            'event_date'    => date('Y-m-d'),   // PHP and MySQL share a timezone (Database::init)
+            'event_date'    => Clock::today(),
             'staff_code'    => $staff,
             'how'           => $how,
             'note'          => $note,

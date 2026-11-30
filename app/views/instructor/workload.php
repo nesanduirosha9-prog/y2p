@@ -7,19 +7,21 @@
 //                  semester), their duties, their leave, the days they cover
 //   Assigned Work  My duties, My assigned courses
 //   History        evaluation history (still a fixture: Part 4 owns evaluations)
+use app\core\Clock;
 use app\core\ViewHelpers;
 
 // $assignedCourses  CourseWorkloadModel::forStaff()
 // $duties           DutyModel::forStaff() for this semester (+ my_how, my_note)
 // $overview         WorkloadController::overview()
 // $evaluationHistory  fixture
+// $canTakeLeave     an instructor (junior): leave is theirs only
 $ov = $overview;
 $scoreBand = fn($n) => $n >= 4 ? 'high' : ($n >= 3 ? 'mid' : 'low');
 $fmtH = fn($h) => rtrim(rtrim(number_format((float) $h, 1), '0'), '.');
 $fmtDate = fn($iso) => (new DateTimeImmutable($iso))->format('D j M');
 $fmtRange = fn($from, $to) => $from === $to ? $fmtDate($from) : $fmtDate($from) . ' – ' . $fmtDate($to);
 $plural = fn($n, $word) => $n . ' ' . $word . ($n == 1 ? '' : 's');
-$today = date('Y-m-d');
+$today = Clock::today();
 $HOW = ['auto' => 'Auto-allocated', 'requested' => 'Requested', 'manual' => 'Added by the Coordinator',
         'cover' => 'Cover', 'replacement' => 'Replacement'];
 $upcoming = array_values(array_filter($duties, fn($d) => $d['date'] >= $today));
@@ -57,6 +59,9 @@ $typeLabels = array_values(array_unique(array_column($assignedCourses, 'type_lab
             <h2><?= htmlspecialchars($ov['semester']) ?></h2>
             <?php if ($ov['week']): ?>
                 <span class="wk-sem-week">Week <?= $ov['week'] ?> of <?= $ov['weeks'] ?></span>
+            <?php elseif ($ov['period']): ?>
+                <!-- Not a teaching week (AcademicCalendar): its name -->
+                <span class="wk-sem-week"><?= htmlspecialchars($ov['period']) ?></span>
             <?php endif; ?>
             <span class="wk-sem-dates"><?= htmlspecialchars($ov['dates']) ?></span>
         </div>
@@ -195,7 +200,7 @@ $typeLabels = array_values(array_unique(array_column($assignedCourses, 'type_lab
             <div class="wk-table-card">
                 <div class="wk-table-header">
                     <p>Your leave</p>
-                    <a href="/leave" class="link-action">Manage leave</a>
+                    <?php if ($canTakeLeave): ?><a href="/leave" class="link-action">Manage leave</a><?php endif; ?>
                 </div>
                 <?php if ($ov['leave']): ?>
                     <div class="dir-scroll">

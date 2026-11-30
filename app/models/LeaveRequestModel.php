@@ -2,6 +2,7 @@
 
 namespace app\models;
 
+use app\core\Clock;
 use app\core\Database;
 use app\core\Uuid;
 use PDO;
@@ -18,7 +19,7 @@ use PDOException;
 // My Workload overview (instructor/WorkloadController):
 //   forRequester() + coveredBy() read — leave taken and covers owed
 // Coordinator / In-Charge side (coordinator/LeaveRequestsController):
-//   all() read — the Upcoming / History tabs of the Leave Requests page
+//   forInstructors() read — the Upcoming / History tabs of the Leave Requests page
 //
 // Every record comes back in one shape, with its per-day covers attached:
 //   ['id', 'requester_code', 'requester_name', 'requester_rank', 'leave_type',
@@ -52,10 +53,14 @@ class LeaveRequestModel
         );
     }
 
-    /** Every request from every staff member, newest first. */
-    public function all(): array
+    /**
+     * Every instructor's (junior's) request, newest first. Leave is for
+     * instructors only, so a lecturer's row (none can be made any more)
+     * is left out.
+     */
+    public function forInstructors(): array
     {
-        return $this->fetch('', []);
+        return $this->fetch("WHERE s.academic_rank = 'junior'", []);
     }
 
     public function find(string $id): ?array
@@ -168,9 +173,9 @@ class LeaveRequestModel
         try {
             $lock = $pdo->prepare(
                 "SELECT 1 FROM leave_requests
-                 WHERE id = :id AND requester_code = :me AND start_date > CURDATE() FOR UPDATE"
+                 WHERE id = :id AND requester_code = :me AND start_date > :today FOR UPDATE"
             );
-            $lock->execute(['id' => $id, 'me' => $me]);
+            $lock->execute(['id' => $id, 'me' => $me, 'today' => Clock::today()]);
             if (!$lock->fetchColumn()) {
                 $pdo->rollBack();
                 return false;
@@ -201,9 +206,9 @@ class LeaveRequestModel
     {
         $stmt = Database::getConnection()->prepare(
             "DELETE FROM leave_requests
-             WHERE id = :id AND requester_code = :me AND start_date > CURDATE()"
+             WHERE id = :id AND requester_code = :me AND start_date > :today"
         );
-        return $stmt->execute(['id' => $id, 'me' => $me]) && $stmt->rowCount() > 0;
+        return $stmt->execute(['id' => $id, 'me' => $me, 'today' => Clock::today()]) && $stmt->rowCount() > 0;
     }
 
     // --- internals -----------------------------------------------------------

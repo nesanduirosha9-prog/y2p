@@ -25,9 +25,9 @@
 DELETE FROM duties;
 
 SET @mon = CURDATE() - INTERVAL WEEKDAY(CURDATE()) DAY;
--- Every row belongs to the CURRENT term, Semester 1 2026/27 (seed 030); the
--- archived 2025/26 term's rows are in seed 046.
-SET @term = (SELECT id FROM terms WHERE academic_year = '2026/27' AND semester = 1);
+-- Every row belongs to the CURRENT term, Semester 1 2025/26 (seed 030); the
+-- archived 2024/25 term's rows are in seed 046.
+SET @term = (SELECT id FROM terms WHERE academic_year = '2025/26' AND semester = 1);
 SET @d1 = UUID(), @d2 = UUID(), @d3 = UUID(), @d4 = UUID();
 
 INSERT INTO duties (id, term_id, request_id, requester_code, course_code, title, room_code, duty_date, start_hour, duration_hours, headcount, created_by) VALUES

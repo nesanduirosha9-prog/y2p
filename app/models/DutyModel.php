@@ -2,6 +2,7 @@
 
 namespace app\models;
 
+use app\core\Clock;
 use app\core\Database;
 use app\core\Uuid;
 use app\services\WorkloadNotifier;
@@ -328,14 +329,15 @@ class DutyModel
      * how = 'cancelled' (so History shows "cancelled", never a duty that was
      * done), then the duty is deleted; its duty_assignments rows go with it
      * (ON DELETE CASCADE). Returns the codes of the people who were on it,
-     * so the controller can tell them.
+     * so the controller can tell them. $note is the History row's note
+     * ('calendar change' when the academic calendar closed that day).
      * @throws \DomainException the duty is not in the current term
      */
-    public function cancel(PDO $pdo, array $duty, string $actor): array
+    public function cancel(PDO $pdo, array $duty, string $actor, string $note = 'duty cancelled'): array
     {
         self::assertCurrent($duty);
         foreach ($duty['assigned'] as $code) {
-            $this->logDutyEvent($duty, $code, 'cancelled', 'duty cancelled', $actor);
+            $this->logDutyEvent($duty, $code, 'cancelled', $note, $actor);
             WorkloadNotifier::queue($code, 'Duty cancelled', WorkloadNotifier::dutyLine($duty), 'warning');
         }
         $pdo->prepare("DELETE FROM duties WHERE id = :id")->execute(['id' => $duty['id']]);
@@ -420,9 +422,9 @@ class DutyModel
             "SELECT a.duty_id
              FROM duty_assignments a
              JOIN duties d ON d.id = a.duty_id
-             WHERE a.staff_code = :staff AND d.term_id = :term AND d.duty_date >= CURDATE()"
+             WHERE a.staff_code = :staff AND d.term_id = :term AND d.duty_date >= :today"
         );
-        $stmt->execute(['staff' => $staff, 'term' => $term['id']]);
+        $stmt->execute(['staff' => $staff, 'term' => $term['id'], 'today' => Clock::today()]);
 
         foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $dutyId) {
             $duty = $this->find($dutyId);

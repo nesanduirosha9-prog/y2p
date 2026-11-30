@@ -28,12 +28,18 @@
     const addDays = (iso, n) => { const d = parse(iso); d.setUTCDate(d.getUTCDate() + n); return fmt(d); };
     const dayMonth = iso => { const d = parse(iso); return d.getUTCDate() + ' ' + SHORT[d.getUTCMonth()]; };
 
-    /** Every teaching week from the first semester up to the current week. */
+    /**
+     * Every teaching week from the first semester up to the current week.
+     * A semester lists its teaching Mondays (`teaching`, from the academic
+     * calendar: breaks, exams and vacations are not in it); an older payload
+     * without it gets `weeks` weeks in a row from `start`.
+     */
     function teachingWeeks(calendar) {
         const out = [];
         calendar.semesters.forEach(sem => {
-            for (let i = 0; i < sem.weeks; i++) {
-                const start = addDays(sem.start, i * 7);
+            const mondays = sem.teaching || Array.from({ length: sem.weeks }, (_, i) => addDays(sem.start, i * 7));
+            for (let i = 0; i < mondays.length; i++) {
+                const start = mondays[i];
                 if (start > calendar.current) break;
                 out.push({ start, number: i + 1, semId: sem.id, semName: sem.name, year: sem.year });
             }

@@ -1,5 +1,6 @@
--- 046_past_term.sql — the ARCHIVED term's Workload: Semester 1 2025/26
--- (seed 030, 2025-09-22 to Fri 2026-01-02). It gives the term picker a past
+-- 046_past_term.sql — the ARCHIVED term's Workload: Semester 1 2024/25
+-- (seed 030, from 2025-05-26; its calendar is seed 043. Its dates moved 17
+-- weeks back on 2026-11-30, with the real calendar: same weekdays, same weeks). It gives the term picker a past
 -- term to show, and "Copy settings from last time" something to copy.
 --
 -- It looks as if that term was archived the normal way (TermModel::publish()
@@ -10,9 +11,9 @@
 --                    timetable as now). An archived term reads
 --                    setting ?? frozen_* and never the timetable.
 --   course_support_staff  who was on each course (other people than now)
---   duty_requests / duties / duty_assignments  three October 2025 duties,
+--   duty_requests / duties / duty_assignments  three June 2025 duties,
 --                    one of them from an approved request
---   allocation_log   that term's History, with term_label 'Semester 1 2025/26'
+--   allocation_log   that term's History, with term_label 'Semester 1 2024/25'
 -- course_staff is NOT touched: its instructor rows mirror the current term
 -- only (seed 041).
 --
@@ -32,8 +33,8 @@
 --
 -- Runs AFTER 040-045, which delete their tables (every term) first; it only
 -- inserts. The DELETEs below just make this file safe to run on its own.
-SET @past  = (SELECT id FROM terms WHERE academic_year = '2025/26' AND semester = 1);
-SET @label = 'Semester 1 2025/26';
+SET @past  = (SELECT id FROM terms WHERE academic_year = '2024/25' AND semester = 1);
+SET @label = 'Semester 1 2024/25';
 
 DELETE FROM allocation_log       WHERE term_id = @past;
 DELETE FROM duties               WHERE term_id = @past;
@@ -48,27 +49,27 @@ INSERT INTO course_support
     (term_id, course_code, support_type, target_staff, lecture_hours, coursework_hours, students, tal_code, tal_share,
      frozen_type, frozen_lecture_hours, frozen_coursework_hours, set_by, set_at)
 VALUES
-    (@past, 'CS1101', NULL,                 NULL, NULL, NULL, 225, NULL,  NULL, 'practicals',         0.0, 3.0, 'MKA', '2025-09-15 10:00:00'),
-    (@past, 'CS1102', 'coord_lecture',      2,    NULL, NULL, 225, 'TSS', 0.30, NULL,                 2.0, 0.0, 'MKA', '2025-09-15 10:00:00'),
-    (@past, 'CS1103', NULL,                 NULL, NULL, NULL, 225, NULL,  NULL, 'tutorials',          0.0, 1.0, 'MKA', '2025-09-15 10:00:00'),
-    (@past, 'CS2201', NULL,                 NULL, NULL, 3.0,  215, NULL,  NULL, 'practicals',         2.0, 2.0, 'MKA', '2025-09-15 10:00:00'),
-    (@past, 'CS2202', NULL,                 NULL, NULL, NULL, 215, NULL,  NULL, 'practicals',         0.0, 1.0, 'MKA', '2025-09-15 10:00:00'),
-    (@past, 'CS2203', NULL,                 NULL, NULL, NULL, 215, NULL,  NULL, 'tutorials',          3.0, 2.0, 'MKA', '2025-09-15 10:00:00'),
-    (@past, 'CS3301', 'assignment_marking', NULL, NULL, NULL, 195, NULL,  NULL, NULL,                 0.0, 0.0, 'MKA', '2025-09-15 10:00:00'),
-    (@past, 'CS3302', 'tutorials',          NULL, NULL, 2.0,  190, NULL,  NULL, NULL,                 0.0, 0.0, 'MKA', '2025-09-15 10:00:00'),
-    (@past, 'CS3303', NULL,                 NULL, NULL, NULL, 190, NULL,  NULL, NULL,                 0.0, 0.0, 'MKA', '2025-09-15 10:00:00'),
-    (@past, 'CS4401', 'coord_projects',     NULL, 4.0,  NULL,  45, NULL,  NULL, NULL,                 0.0, 0.0, 'MKA', '2025-09-15 10:00:00'),
-    (@past, 'IS1101', 'assignment_marking', 2,    NULL, NULL, 100, NULL,  NULL, NULL,                 1.0, 0.0, 'MKA', '2025-09-15 10:00:00'),
-    (@past, 'IS1103', NULL,                 NULL, NULL, NULL, 100, NULL,  NULL, 'practicals',         0.0, 3.0, 'MKA', '2025-09-15 10:00:00'),
-    (@past, 'IS2201', 'practicals',         NULL, NULL, 2.0,  100, NULL,  NULL, NULL,                 0.0, 0.0, 'MKA', '2025-09-15 10:00:00'),
-    (@past, 'IS3301', NULL,                 NULL, NULL, NULL,  95, NULL,  NULL, NULL,                 0.0, 0.0, 'MKA', '2025-09-15 10:00:00'),
-    (@past, 'IS4401', 'coord_projects',     NULL, 4.0,  NULL,  20, NULL,  NULL, NULL,                 0.0, 0.0, 'MKA', '2025-09-15 10:00:00');
+    (@past, 'CS1101', NULL,                 NULL, NULL, NULL, 225, NULL,  NULL, 'practicals',         0.0, 3.0, 'MKA', '2025-05-19 10:00:00'),
+    (@past, 'CS1102', 'coord_lecture',      2,    NULL, NULL, 225, 'TSS', 0.30, NULL,                 2.0, 0.0, 'MKA', '2025-05-19 10:00:00'),
+    (@past, 'CS1103', NULL,                 NULL, NULL, NULL, 225, NULL,  NULL, 'tutorials',          0.0, 1.0, 'MKA', '2025-05-19 10:00:00'),
+    (@past, 'CS2201', NULL,                 NULL, NULL, 3.0,  215, NULL,  NULL, 'practicals',         2.0, 2.0, 'MKA', '2025-05-19 10:00:00'),
+    (@past, 'CS2202', NULL,                 NULL, NULL, NULL, 215, NULL,  NULL, 'practicals',         0.0, 1.0, 'MKA', '2025-05-19 10:00:00'),
+    (@past, 'CS2203', NULL,                 NULL, NULL, NULL, 215, NULL,  NULL, 'tutorials',          3.0, 2.0, 'MKA', '2025-05-19 10:00:00'),
+    (@past, 'CS3301', 'assignment_marking', NULL, NULL, NULL, 195, NULL,  NULL, NULL,                 0.0, 0.0, 'MKA', '2025-05-19 10:00:00'),
+    (@past, 'CS3302', 'tutorials',          NULL, NULL, 2.0,  190, NULL,  NULL, NULL,                 0.0, 0.0, 'MKA', '2025-05-19 10:00:00'),
+    (@past, 'CS3303', NULL,                 NULL, NULL, NULL, 190, NULL,  NULL, NULL,                 0.0, 0.0, 'MKA', '2025-05-19 10:00:00'),
+    (@past, 'CS4401', 'coord_projects',     NULL, 4.0,  NULL,  45, NULL,  NULL, NULL,                 0.0, 0.0, 'MKA', '2025-05-19 10:00:00'),
+    (@past, 'IS1101', 'assignment_marking', 2,    NULL, NULL, 100, NULL,  NULL, NULL,                 1.0, 0.0, 'MKA', '2025-05-19 10:00:00'),
+    (@past, 'IS1103', NULL,                 NULL, NULL, NULL, 100, NULL,  NULL, 'practicals',         0.0, 3.0, 'MKA', '2025-05-19 10:00:00'),
+    (@past, 'IS2201', 'practicals',         NULL, NULL, 2.0,  100, NULL,  NULL, NULL,                 0.0, 0.0, 'MKA', '2025-05-19 10:00:00'),
+    (@past, 'IS3301', NULL,                 NULL, NULL, NULL,  95, NULL,  NULL, NULL,                 0.0, 0.0, 'MKA', '2025-05-19 10:00:00'),
+    (@past, 'IS4401', 'coord_projects',     NULL, 4.0,  NULL,  20, NULL,  NULL, NULL,                 0.0, 0.0, 'MKA', '2025-05-19 10:00:00');
 
 -- 2. Who was on each course at the end of that term. Nobody on the two
 --    courses that were Not set (CS3303, IS3301). MAD was also on CS2203 at
---    first, but was removed on 2025-10-13 (see the log below).
+--    first, but was removed on 2025-06-16 (see the log below).
 INSERT INTO course_support_staff (term_id, course_code, staff_code, note, assigned_by, assigned_at)
-SELECT @past, v.course, v.staff, v.note, 'MKA', '2025-09-22 09:00:00'
+SELECT @past, v.course, v.staff, v.note, 'MKA', '2025-05-26 09:00:00'
 FROM (
               SELECT 'CS1101' AS course, 'MAB' AS staff, 'Lab Lead' AS note
     UNION ALL SELECT 'CS1101', 'TMF', NULL
@@ -104,30 +105,30 @@ INSERT INTO duty_requests
     (id, term_id, requester_code, sent_by_code, course_code, category, title, room_code, start_hour, duration_hours, headcount,
      status, decided_by, decided_at, created_at) VALUES
     (@pr, @past, 'PRM', 'PRM', 'CS2201', 'assessment', 'DSA Mid-semester Lab Test', 'LAB-B', 10, 2, 3,
-     'approved', 'MKA', '2025-10-01 11:00:00', '2025-09-29 09:30:00');
-INSERT INTO duty_request_dates (request_id, duty_date) VALUES (@pr, '2025-10-08');
+     'approved', 'MKA', '2025-06-04 11:00:00', '2025-06-02 09:30:00');
+INSERT INTO duty_request_dates (request_id, duty_date) VALUES (@pr, '2025-06-11');
 INSERT INTO duty_request_staff (request_id, staff_code) VALUES (@pr, 'AMD');
 
 INSERT INTO duties (id, term_id, request_id, requester_code, course_code, title, room_code, duty_date, start_hour, duration_hours, headcount, created_by, created_at) VALUES
-    (@p1, @past, @pr,  'PRM', 'CS2201', 'DSA Mid-semester Lab Test',  'LAB-B', '2025-10-08', 10, 2, 3, 'MKA', '2025-10-01 11:00:00'),
-    (@p2, @past, NULL, 'DLO', 'IS1103', 'Spreadsheet Practical Test', 'LAB-C', '2025-10-16', 13, 2, 2, 'MKA', '2025-10-10 09:00:00'),
-    (@p3, @past, NULL, 'DLW', 'CS2202', 'SQL Lab Viva',               'LAB-A', '2025-10-24', 9,  1, 2, 'MKA', '2025-10-20 09:00:00');
+    (@p1, @past, @pr,  'PRM', 'CS2201', 'DSA Mid-semester Lab Test',  'LAB-B', '2025-06-11', 10, 2, 3, 'MKA', '2025-06-04 11:00:00'),
+    (@p2, @past, NULL, 'DLO', 'IS1103', 'Spreadsheet Practical Test', 'LAB-C', '2025-06-19', 13, 2, 2, 'MKA', '2025-06-13 09:00:00'),
+    (@p3, @past, NULL, 'DLW', 'CS2202', 'SQL Lab Viva',               'LAB-A', '2025-06-27', 9,  1, 2, 'MKA', '2025-06-23 09:00:00');
 
 INSERT INTO duty_assignments (duty_id, staff_code, how, note, assigned_by, assigned_at) VALUES
-    (@p1, 'AMD', 'requested', 'named by PRM',                'MKA', '2025-10-01 11:00:00'),
-    (@p1, 'MKO', 'auto',      NULL,                          'MKA', '2025-10-01 11:00:00'),
-    (@p1, 'MEQ', 'auto',      NULL,                          'MKA', '2025-10-01 11:00:00'),
-    (@p2, 'TMF', 'auto',      NULL,                          'MKA', '2025-10-10 09:00:00'),
-    (@p2, 'MYD', 'cover',     'covering MKA (Annual leave)', 'MKA', '2025-10-14 08:30:00'),
-    (@p3, 'MEM', 'manual',    'added by hand',               'MKA', '2025-10-20 09:00:00'),
-    (@p3, 'MAT', 'auto',      NULL,                          'MKA', '2025-10-20 09:00:00');
+    (@p1, 'AMD', 'requested', 'named by PRM',                'MKA', '2025-06-04 11:00:00'),
+    (@p1, 'MKO', 'auto',      NULL,                          'MKA', '2025-06-04 11:00:00'),
+    (@p1, 'MEQ', 'auto',      NULL,                          'MKA', '2025-06-04 11:00:00'),
+    (@p2, 'TMF', 'auto',      NULL,                          'MKA', '2025-06-13 09:00:00'),
+    (@p2, 'MYD', 'cover',     'covering MKA (Annual leave)', 'MKA', '2025-06-17 08:30:00'),
+    (@p3, 'MEM', 'manual',    'added by hand',               'MKA', '2025-06-23 09:00:00'),
+    (@p3, 'MAT', 'auto',      NULL,                          'MKA', '2025-06-23 09:00:00');
 
 -- 4. That term's History, the same snapshots the application writes.
 --    a. The term-start allocations: everyone in step 2, plus MAD on CS2203.
 --       The title is the type label of the effective type then.
 INSERT INTO allocation_log (id, occurred_at, term_id, term_label, kind, event_date, staff_code, how, note,
                             course_code, course_name, lecturer_code, lecturer_name, title, actor_code)
-SELECT UUID(), '2025-09-22 09:00:00', @past, @label, 'course', '2025-09-22', a.staff_code, 'allocated', 'semester start',
+SELECT UUID(), '2025-05-26 09:00:00', @past, @label, 'course', '2025-05-26', a.staff_code, 'allocated', 'semester start',
        c.code, c.title, l.code, l.name,
        CASE COALESCE(sup.support_type, sup.frozen_type)
            WHEN 'practicals'         THEN 'Practicals'
@@ -149,7 +150,7 @@ JOIN staff s ON s.code = a.staff_code;
 --    b. MAD taken off CS2203 three weeks in.
 INSERT INTO allocation_log (id, occurred_at, term_id, term_label, kind, event_date, staff_code, how, note,
                             course_code, course_name, lecturer_code, lecturer_name, title, actor_code)
-SELECT UUID(), '2025-10-13 10:15:00', @past, @label, 'course', '2025-10-13', 'MAD', 'removed', 'too many tasks this term',
+SELECT UUID(), '2025-06-16 10:15:00', @past, @label, 'course', '2025-06-16', 'MAD', 'removed', 'too many tasks this term',
        c.code, c.title, l.code, l.name, 'Tutorials', 'MKA'
 FROM courses c
 LEFT JOIN staff l ON l.code = (SELECT MIN(cs.staff_code) FROM course_staff cs

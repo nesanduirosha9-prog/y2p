@@ -9,6 +9,8 @@
 // and, from the including view:
 //   $termBase       the page's path, e.g. '/workload/distribution'
 //   $termTab        the open tab to keep when switching (null for none)
+//   $termDraftEditable  optional, true on a page where a draft CAN be set up
+//                   (the Academic Calendar): its banner doesn't say "read only"
 //
 // A plain GET form: choosing a term reloads the page with ?term=<id>
 // (js/term_picker.js submits it on change; without JS, the Show button does).
@@ -48,6 +50,8 @@ $currentHref = $termBase . ($termTab ? '?tab=' . rawurlencode($termTab) : '');
             <i class="fa-solid fa-<?= $term['status'] === 'archived' ? 'box-archive' : 'pen-ruler' ?>"></i>
             <?php if ($term['status'] === 'archived'): ?>
                 <strong>Archived: <?= htmlspecialchars($term['label']) ?></strong> (read only). This is how it was when the semester ended.
+            <?php elseif (!empty($termDraftEditable)): ?>
+                <strong>Next semester: <?= htmlspecialchars($term['label']) ?></strong> (<?= htmlspecialchars(strtolower(TermModel::STATUSES[$term['status']])) ?>). It can be set up now; it takes effect when it is published.
             <?php else: ?>
                 <strong>Preview: <?= htmlspecialchars($term['label']) ?></strong> (<?= htmlspecialchars(strtolower(TermModel::STATUSES[$term['status']])) ?>, read only). Nothing here is final until it is published.
             <?php endif; ?>

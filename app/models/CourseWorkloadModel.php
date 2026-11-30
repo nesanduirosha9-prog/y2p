@@ -2,6 +2,7 @@
 
 namespace app\models;
 
+use app\core\Clock;
 use app\core\Database;
 use PDO;
 
@@ -63,13 +64,13 @@ class CourseWorkloadModel
     /** The first day of the current term ('YYYY-MM-DD'). */
     public static function semesterStart(): string
     {
-        return TermModel::current()['start_date'] ?? date('Y-m-d');
+        return TermModel::current()['start_date'] ?? Clock::today();
     }
 
     /** The last teaching day of the current term ('YYYY-MM-DD'): the Friday of its final week. */
     public static function semesterEnd(): string
     {
-        return TermModel::current()['end'] ?? date('Y-m-d', strtotime('-1 day'));
+        return TermModel::current()['end'] ?? Clock::daysFromToday(-1);
     }
 
     // ------------------------------------------------------------------

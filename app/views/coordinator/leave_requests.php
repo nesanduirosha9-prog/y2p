@@ -3,7 +3,8 @@
 // coordinator/leave_requests.php — "Leave Requests" page
 // (coordinator/LeaveRequestsController), for the Coordinator and the In-Charge.
 //
-// Two tabs over the same $leaveData records, with the same filters:
+// The instructors' leave (leave is for instructors only). Two tabs over the
+// same $leaveData records, with the same filters (search, type, dates):
 //   Upcoming  leave whose last day is today or later, soonest first
 //   History   leave that has fully passed, most recent first
 // The tab bar is the Staff Details one (.staff-tabs in coordinator/staff.css).
@@ -29,14 +30,6 @@ $panels = [
         <section class="lr-panel" data-panel="<?= $key ?>" <?= $tab === $key ? '' : 'hidden' ?>>
             <div class="lr-toolbar" data-filters="<?= $key ?>">
                 <input type="search" class="lr-search" data-filter="q" placeholder="Search by name or staff code" autocomplete="off" aria-label="Search staff">
-                <label class="lr-filter">
-                    <span>Staff</span>
-                    <select class="lr-select" data-filter="rank">
-                        <option value="all">Everyone</option>
-                        <option value="senior">Lecturers</option>
-                        <option value="junior">Instructors</option>
-                    </select>
-                </label>
                 <label class="lr-filter">
                     <span>Type</span>
                     <select class="lr-select" data-filter="type">

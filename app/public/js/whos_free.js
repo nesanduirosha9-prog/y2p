@@ -29,10 +29,15 @@
      */
     function availRow(s, dayKey) {
         const iso = isoForDay(dayKey);
-        const free = (DATA.availability[s.code] || {})[dayKey] || [];
+        // A day that doesn't teach (the academic calendar, from the server):
+        // a holiday or a break is closed for everyone; on a study leave, exam
+        // or evaluation day nobody is in a session, so the timetable blocks no slot.
+        const cal = (DATA.calendarDays || {})[iso];
+        const closed = cal && !cal.working;
+        const free = cal ? (closed ? [] : SLOTS) : (DATA.availability[s.code] || {})[dayKey] || [];
         const leave = onLeave(s.code, iso);
-        const blocked = !s.active || s.paused || leave;
-        const reason = !s.active ? 'Inactive' : s.paused ? 'Paused' : leave ? leaveReason(s.code, iso) : '';
+        const blocked = closed || !s.active || s.paused || leave;
+        const reason = closed ? cal.why : !s.active ? 'Inactive' : s.paused ? 'Paused' : leave ? leaveReason(s.code, iso) : '';
 
         let count = 0;
         const cells = SLOTS.map(slot => {

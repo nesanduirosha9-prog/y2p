@@ -38,13 +38,20 @@ if (!$isInstructor) {
     $own[] = ($academicRank === 'senior' || $position === 'in_charge')
         ? $nav('/courses',  'fa-solid fa-book-open',   'My Courses',  'courses')
         : $nav('/workload', 'fa-solid fa-layer-group', 'My Workload', 'workload');
-    $own[] = $nav('/leave', 'fa-regular fa-calendar-minus', 'Leave', 'leave');
+    // Leave is for instructors (junior staff) only: lecturers, the In-Charge
+    // included, have no Leave page. The Coordinator is a junior, so keeps it.
+    if ($academicRank === 'junior') {
+        $own[] = $nav('/leave', 'fa-regular fa-calendar-minus', 'Leave', 'leave');
+    }
 
     $admin = [];
     if ($position === 'coordinator' || $position === 'in_charge') {
         // Same screen for both positions; the Coordinator also gets the duty
         // tabs (This week / Requests / Who's free) on it.
         $admin[] = $nav('/workload/distribution', 'fa-solid fa-table-cells', 'Workload', 'workload-dist');
+        // The semester's weeks and holidays: when the university re-issues its
+        // calendar, it is changed here (coordinator/CalendarController).
+        $admin[] = $nav('/calendar', 'fa-solid fa-calendar-week', 'Academic Calendar', 'calendar');
         $admin[] = $nav('/leave/requests', 'fa-regular fa-calendar-check', 'Leave Requests', 'leave-requests');
         $admin[] = $nav('/evaluations', 'fa-solid fa-clipboard-check', 'Evaluations',   'evaluations');
         $admin[] = $nav('/staff',       'fa-solid fa-user-check',      'Staff Details', 'staff');
@@ -147,6 +154,14 @@ $titleSuffix = $isInstructor ? 'StaffSync - Instructor' : 'StaffSync';
                     </div>
                 </div>
                 <div class="header-actions">
+                    <?php if (\app\core\Clock::isOverridden()): ?>
+                        <!-- The app runs on a set date (DEMO_TODAY in config.php, or a test's
+                             APP_TODAY): said plainly, so nobody takes it for the real date. -->
+                        <span class="demo-date-chip" title="Workload, Leave and duties run on this date (DEMO_TODAY in config.php)">
+                            <i class="fa-regular fa-calendar"></i>
+                            Demo date: <?= htmlspecialchars((new DateTimeImmutable(\app\core\Clock::today()))->format('D j M Y')) ?>
+                        </span>
+                    <?php endif; ?>
                     <!-- Decorative only right now — no click handler / dark theme exists yet (see gaps) -->
                     <button class="icon-btn" type="button" title="Toggle theme">
                         <i class="fa-solid fa-moon"></i>

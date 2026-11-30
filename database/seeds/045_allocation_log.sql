@@ -14,17 +14,17 @@
 -- for a course row, the course's lecturer in course_staff (the lowest code if
 -- it has two); for a duty row, the lecturer who requested the duty.
 --
--- 2026-08-24 is the start of Semester 1 2026/27, the current term (seed 030).
+-- 2026-04-27 is the start of Semester 1 2025/26, the current term (seed 030).
 -- Every row here is that term's (term_id, and term_label as a snapshot); the
--- archived 2025/26 term's History is in seed 046.
+-- archived 2024/25 term's History is in seed 046.
 --
 -- Re-runnable: deletes every log row first (every term's; seed 046 runs
 -- after this). This seed is the ONLY place anything deletes from
 -- allocation_log; the application only inserts.
 DELETE FROM allocation_log;
 
-SET @term = (SELECT id FROM terms WHERE academic_year = '2026/27' AND semester = 1);
-SET @label = 'Semester 1 2026/27';
+SET @term = (SELECT id FROM terms WHERE academic_year = '2025/26' AND semester = 1);
+SET @label = 'Semester 1 2025/26';
 
 -- 1. Semester-start allocations. The title is the course's type label,
 --    found the same way the matrix finds it (CourseWorkloadModel::courses()):
@@ -33,7 +33,7 @@ SET @label = 'Semester 1 2026/27';
 --    Tutorials when it has a tutorial, else Not set.
 INSERT INTO allocation_log (id, term_id, term_label, kind, event_date, staff_code, how, note,
                             course_code, course_name, lecturer_code, lecturer_name, title, actor_code)
-SELECT UUID(), @term, @label, 'course', '2026-08-24', ss.staff_code, 'allocated', 'semester start',
+SELECT UUID(), @term, @label, 'course', '2026-04-27', ss.staff_code, 'allocated', 'semester start',
        c.code, c.title, l.code, l.name,
        CASE
            WHEN sup.support_type = 'practicals'         THEN 'Practicals'
@@ -71,7 +71,7 @@ SET @mon = CURDATE() - INTERVAL WEEKDAY(CURDATE()) DAY;
 
 INSERT INTO allocation_log (id, term_id, term_label, kind, event_date, staff_code, how, note,
                             course_code, course_name, lecturer_code, lecturer_name, title, start_hour, duration_hours, actor_code) VALUES
-    (UUID(), @term, @label, 'duty', @mon - INTERVAL 7 DAY,  'MAB', 'auto',   NULL,                        'CS2201', 'Data Structures & Algorithms', 'PRM', 'Prof. R. Munasinghe',  'Lab Assessment',          10, 2, 'MKA'),
-    (UUID(), @term, @label, 'duty', @mon - INTERVAL 7 DAY,  'MEQ', 'auto',   NULL,                        'CS2201', 'Data Structures & Algorithms', 'PRM', 'Prof. R. Munasinghe',  'Lab Assessment',          10, 2, 'MKA'),
+    (UUID(), @term, @label, 'duty', @mon - INTERVAL 6 DAY,  'MAB', 'auto',   NULL,                        'CS2201', 'Data Structures & Algorithms', 'PRM', 'Prof. R. Munasinghe',  'Lab Assessment',          10, 2, 'MKA'),
+    (UUID(), @term, @label, 'duty', @mon - INTERVAL 6 DAY,  'MEQ', 'auto',   NULL,                        'CS2201', 'Data Structures & Algorithms', 'PRM', 'Prof. R. Munasinghe',  'Lab Assessment',          10, 2, 'MKA'),
     (UUID(), @term, @label, 'duty', @mon - INTERVAL 5 DAY,  'MNA', 'cover',  'covering MAB (Sick leave)', 'CS3301', 'Software Engineering',         'DSC', 'Dr. S. Chandrasekara', 'Project Progress Review', 13, 2, 'MKA'),
     (UUID(), @term, @label, 'duty', @mon - INTERVAL 14 DAY, 'TMF', 'manual', 'added by hand',             'IS1103', 'Spreadsheet Applications',     'DLO', 'Dr. L. Obeyesekere',   'Lab Quiz',                9,  1, 'MKA');

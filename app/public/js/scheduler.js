@@ -293,7 +293,8 @@
     function renderHeader() {
         const w = shownWeek();
         el('weekHeading').textContent = weekIndex === 0 ? 'Duties this week' : 'Upcoming duties';
-        el('weekLabel').textContent = (w.number ? 'Week ' + w.number + ' · ' : '') + w.label;
+        // "Week 10 · 6 Jul – 10 Jul 2026", or a break / exam week by its name.
+        el('weekLabel').textContent = (w.number ? 'Week ' + w.number + ' · ' : w.period ? w.period + ' · ' : '') + w.label;
         el('weekPrev').disabled = weekIndex === 0;
         el('weekNext').disabled = weekIndex >= DATA.weeks.length - 1;
     }
@@ -614,6 +615,7 @@
         }
         el('addDutyName').value = '';
         el('addDutyDate').min = DATA.today;
+        el('addDutyDate').max = DATA.termEnd || '';   // the term's last working day; the server checks holidays and breaks
         el('addDutyDate').value = firstWeekday(DATA.today > shownWeek().from ? DATA.today : shownWeek().from);
         el('addDutyError').hidden = true;
         renderAddDutyFor();

@@ -1,20 +1,26 @@
--- 030_terms.sql — the semester terms (migration 030).
+-- 030_terms.sql — the semester terms (migration 030), on the university's
+-- real Academic Calendar (UCSC Academic Calendar 2025/2026, issued 11 Feb
+-- 2026). Each term's weeks (teaching, breaks, exams ...) are seed 043.
 --
---   id ends in  term                 start       weeks  status
---   …202511     Semester 1 2025/26   2025-09-22  15     archived   (its Workload: seed 046)
---   …202512     Semester 2 2025/26   2026-02-23  15     archived   (no Workload rows: the
---                                                                  seeded courses are all
---                                                                  semester 1)
---   …202611     Semester 1 2026/27   2026-08-24  15     published  = the current term
---   …202612     Semester 2 2026/27   2027-02-22  15     draft      (being built by TMO;
---                                                                  no semester-2 courses yet)
--- The dates are the ones the fixture calendar used, all four of its
--- semesters, so nothing moves: WorkloadPrototypeData::calendar() now builds
--- its semesters from this table, and Evaluations' fixture weeks (Part 4) still
--- fall in Semester 2 2025/26.
+--   id ends in  term                 start       teaching weeks  status
+--   …202511     Semester 1 2024/25   2025-05-26  15   archived   (its Workload: seed 046)
+--   …202512     Semester 2 2024/25   2025-11-17  15   archived   (no Workload rows: the
+--                                                                seeded courses are all
+--                                                                semester 1)
+--   …202611     Semester 1 2025/26   2026-04-27  15   published  = the current term
+--   …202612     Semester 2 2025/26   2026-10-05  15   draft      (being built by TMO;
+--                                                                no semester-2 courses yet)
+-- 2025/26 is the printed calendar. 2024/25 is not on it: Semester 1 2024/25 is
+-- ASSUMED (the same pattern as 2025/26's, ending before Semester 2), and
+-- Semester 2 2024/25 is printed only from 8 Dec 2025, so its first three
+-- teaching weeks (from 17 Nov) are assumed too.
+--
+-- The demo runs on Wed 8 Jul 2026 (DEMO_TODAY, app\core\Clock): week 10 of
+-- Semester 1 2025/26. The ids are the old ones, so the tests still name them;
+-- what each id holds moved with the calendar (2026-11-30).
 --
 -- FIXED ids, so the other seeds (040-046) and the tests can name a term:
---   SET @term = (SELECT id FROM terms WHERE academic_year = '2026/27' AND semester = 1);
+--   SET @term = (SELECT id FROM terms WHERE academic_year = '2025/26' AND semester = 1);
 --
 -- Re-runnable WITHOUT deleting: the Workload tables point at these rows and
 -- refuse a delete (RESTRICT). So:
@@ -28,14 +34,14 @@ UPDATE terms SET status = 'archived' WHERE status = 'published';
 INSERT INTO terms (id, academic_year, semester, start_date, weeks, status, copied_from_id,
                    created_by, submitted_by, submitted_at, decided_by, published_at, return_reason)
 VALUES
-    ('00000000-0000-4000-8000-000000202511', '2025/26', 1, '2025-09-22', 15, 'archived', NULL,
-     'TMO', 'TMO', '2025-09-08 10:00:00', 'DSC', '2025-09-10 14:00:00', NULL),
-    ('00000000-0000-4000-8000-000000202512', '2025/26', 2, '2026-02-23', 15, 'archived', NULL,
-     'TMO', 'TMO', '2026-02-09 10:00:00', 'DSC', '2026-02-11 14:00:00', NULL),
-    ('00000000-0000-4000-8000-000000202611', '2026/27', 1, '2026-08-24', 15, 'published',
+    ('00000000-0000-4000-8000-000000202511', '2024/25', 1, '2025-05-26', 15, 'archived', NULL,
+     'TMO', 'TMO', '2025-05-12 10:00:00', 'DSC', '2025-05-14 14:00:00', NULL),
+    ('00000000-0000-4000-8000-000000202512', '2024/25', 2, '2025-11-17', 15, 'archived', NULL,
+     'TMO', 'TMO', '2025-11-03 10:00:00', 'DSC', '2025-11-05 14:00:00', NULL),
+    ('00000000-0000-4000-8000-000000202611', '2025/26', 1, '2026-04-27', 15, 'published',
      '00000000-0000-4000-8000-000000202511',
-     'TMO', 'TMO', '2026-08-10 10:00:00', 'DSC', '2026-08-12 14:00:00', NULL),
-    ('00000000-0000-4000-8000-000000202612', '2026/27', 2, '2027-02-22', 15, 'draft',
+     'TMO', 'TMO', '2026-04-13 10:00:00', 'DSC', '2026-04-15 14:00:00', NULL),
+    ('00000000-0000-4000-8000-000000202612', '2025/26', 2, '2026-10-05', 15, 'draft',
      '00000000-0000-4000-8000-000000202611',
      'TMO', NULL, NULL, NULL, NULL, NULL)
 ON DUPLICATE KEY UPDATE

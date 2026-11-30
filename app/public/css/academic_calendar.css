@@ -1,0 +1,145 @@
+/* academic_calendar.css — the Academic Calendar page (views/calendar.php). */
+
+.cal-page {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+}
+
+/* The saved figures */
+.cal-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: stretch;
+    gap: var(--space-3);
+}
+.cal-stat {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: var(--space-3) var(--space-4);
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+    min-width: 170px;
+}
+.cal-stat span { font-size: 12px; color: var(--color-text-muted); }
+.cal-stat strong { font-size: 16px; color: var(--color-text); }
+.cal-stat small { font-size: 11px; color: var(--color-text-muted); }
+.cal-last {
+    align-self: center;
+    margin: 0 0 0 auto;
+    font-size: 12px;
+    color: var(--color-text-muted);
+}
+
+/* Weeks | Holidays */
+.cal-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    gap: var(--space-4);
+    align-items: start;
+}
+@media (max-width: 1100px) {
+    .cal-grid { grid-template-columns: minmax(0, 1fr); }
+}
+.cal-card {
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+}
+.cal-card-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: var(--space-3);
+    padding: var(--space-4) var(--space-4) var(--space-2);
+}
+.cal-card-head h2 { margin: 0; font-size: 15px; }
+.cal-hint { margin: 4px 0 0; font-size: 12px; color: var(--color-text-muted); }
+.cal-start { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--color-text-muted); }
+.cal-card-foot {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    padding: var(--space-3) var(--space-4);
+    border-top: 1px solid var(--color-border);
+}
+.cal-add-holiday input[type="text"] { flex: 1 1 180px; }
+.cal-error { margin: 0; padding: 0 var(--space-4) var(--space-3); font-size: 12px; color: var(--color-danger); }
+
+/* One row per week; its kind tints the row's left edge */
+.cal-weeks td { vertical-align: middle; }
+.cal-week td:first-child { border-left: 4px solid transparent; }
+.cal-week.is-teaching td:first-child { border-left-color: var(--color-success); }
+.cal-week.is-break td:first-child { border-left-color: var(--color-warning); background: #fffbeb; }
+.cal-week.is-study_leave td:first-child { border-left-color: var(--color-info); }
+.cal-week.is-exams td:first-child { border-left-color: #8b5cf6; }
+.cal-week.is-evaluation td:first-child { border-left-color: #0ea5e9; }
+.cal-week.is-locked { opacity: 0.7; }
+.cal-dates { font-weight: 600; white-space: nowrap; }
+.cal-hol-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: 6px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: #fef3c7;
+    color: #92400e;
+    font-size: 11px;
+}
+.cal-lock { margin-left: 6px; color: var(--color-text-muted); font-size: 11px; }
+.cal-muted { color: var(--color-text-muted); }
+.cal-kind { min-width: 150px; }
+.cal-name { width: 100%; min-width: 160px; }
+.cal-row-actions { white-space: nowrap; }
+
+/* Save bar */
+.cal-actions {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: var(--space-2);
+}
+.cal-dirty { margin: 0 auto 0 0; font-size: 13px; color: #92400e; }
+
+/* The preview drawer */
+.cal-prev-figures {
+    display: grid;
+    gap: 6px;
+    padding: var(--space-3);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    margin-bottom: var(--space-3);
+}
+.cal-prev-figures p { margin: 0; display: flex; justify-content: space-between; gap: var(--space-3); }
+.cal-prev-figures span { color: var(--color-text-muted); }
+.cal-prev-warn, .cal-prev-ok, .cal-prev-note { font-size: 13px; margin: var(--space-2) 0; }
+.cal-prev-warn { color: #92400e; }
+.cal-prev-ok { color: var(--color-success-dark); }
+.cal-prev-note { color: var(--color-text-muted); }
+.cal-prev-head { margin: var(--space-3) 0 var(--space-1); font-size: 13px; }
+.cal-count {
+    display: inline-block;
+    min-width: 20px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: #fee2e2;
+    color: #b91c1c;
+    font-size: 11px;
+    text-align: center;
+}
+.cal-prev-list { margin: 0; padding-left: 18px; font-size: 13px; }
+.cal-prev-list li { margin-bottom: 6px; }
+.cal-prev-list small { display: block; color: var(--color-text-muted); }
+
+.sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+}

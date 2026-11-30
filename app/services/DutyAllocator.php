@@ -2,6 +2,7 @@
 
 namespace app\services;
 
+use app\models\AcademicCalendar;
 use app\models\AvailabilityModel;
 use app\models\CourseWorkloadModel;
 use app\models\WorkloadRules;
@@ -39,9 +40,18 @@ class DutyAllocator
     private array $leave;             // AvailabilityModel::leaveBetween() rows
     private array $duties = [];       // id => duty (DutyModel shape)
     private array $hours = [];        // code => weekly course hours
+    private ?array $term;             // whose academic calendar says which days teach (null: every weekday)
 
-    public function __construct(array $roster, array $availability, array $leave, array $duties, array $load)
+    /**
+     * $term: the term whose academic calendar decides the days (AcademicCalendar).
+     * On a day that doesn't teach (a break, study leave, exams, evaluation,
+     * a holiday) no session runs, so the timetable makes nobody busy; and a
+     * duty can't be held on a day nobody works. Null keeps the old rule:
+     * every weekday teaches.
+     */
+    public function __construct(array $roster, array $availability, array $leave, array $duties, array $load, ?array $term = null)
     {
+        $this->term = $term;
         foreach ($roster as $s) {
             $this->staff[$s['code']] = $s;
         }
@@ -83,7 +93,8 @@ class DutyAllocator
             $availability->leaveBetween($monday, $friday),
             (new DutyModel())->between($monday, $friday),
             // Course hours only: the fairness rule counts duties itself.
-            WorkloadRules::staffLoad($roster, $courses, [])
+            WorkloadRules::staffLoad($roster, $courses, []),
+            $term
         );
     }
 
@@ -132,6 +143,12 @@ class DutyAllocator
     {
         $l = $this->leaveOn($code, $iso);
         return $l ? $l['reason'] . ' leave' : '';
+    }
+
+    /** Does the timetable run on $iso (a teaching day of the term)? */
+    private function teaches(string $iso): bool
+    {
+        return $this->term === null || AcademicCalendar::isTeachingDay($this->term, $iso);
     }
 
     /** Is $code free in every one of $slots on weekday $day? */
@@ -214,7 +231,7 @@ class DutyAllocator
         if ($this->onLeave($code, $duty['date'])) {
             $out[] = $this->leaveReason($code, $duty['date']);
         }
-        if ($day !== null && !$this->freeForAll($code, $day, $duty['slots'])) {
+        if ($day !== null && $this->teaches($duty['date']) && !$this->freeForAll($code, $day, $duty['slots'])) {
             $out[] = 'Not free for every slot';
         }
         if ($this->clashesOn($code, $duty['date'], $duty['slots'], $duty['id'])) {
@@ -232,6 +249,11 @@ class DutyAllocator
     {
         if (self::weekdayKey($duty['date']) === null) {
             return ['picked' => [], 'rejected' => [], 'fatal' => 'That date falls on a weekend — duties are Monday to Friday.'];
+        }
+        // A holiday, a break or a vacation: nobody works, so nobody can be put on it.
+        $closed = $this->term === null ? null : AcademicCalendar::whyNot($this->term, $duty['date'], 'working');
+        if ($closed !== null) {
+            return ['picked' => [], 'rejected' => [], 'fatal' => $closed];
         }
 
         $eligible = [];
@@ -280,7 +302,7 @@ class DutyAllocator
                 $out[$code] = 'double-booked';
             } elseif ($this->onLeave($code, $duty['date'])) {
                 $out[$code] = $this->leaveReason($code, $duty['date']);
-            } elseif ($day !== null && !$this->freeForAll($code, $day, $duty['slots'])) {
+            } elseif ($day !== null && $this->teaches($duty['date']) && !$this->freeForAll($code, $day, $duty['slots'])) {
                 $out[$code] = 'not free for every slot';
             } elseif ($s && !$s['active']) {
                 $out[$code] = 'inactive';
