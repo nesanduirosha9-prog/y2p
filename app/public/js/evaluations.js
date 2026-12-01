@@ -1,239 +1,90 @@
-// evaluations.js — the Staff Evaluations screen (/evaluations), shared by the
-// Coordinator and the Department In-Charge.
+// evaluations.js — the Monthly Reports page (/evaluations, Phase 9) for the
+// Coordinator and the In-Charge. Read only.
 //
-// Renders from the #evData payload that EvaluationsController::index() builds:
-//   calendar     teaching weeks (shared with the lecturers' history — see
-//                js/period_nav.js)
-//   assignments  who is due an evaluation each week, and by which lecturer
-//   evaluations  what was actually submitted, one per staff/course/week
-//
-// Every due (assignment, week) pair in the chosen period becomes a row. It is
-// Evaluated if a submission exists for that week and Not evaluated if not — a
-// lecturer who forgot a week shows up here, which a list of submissions alone
-// could never show.
-//
-// An evaluation is what the lecturer's form collects and nothing more: a 1–5
-// star rating (whole numbers only) and an optional comment.
+// Draws from #evData (EvaluationsController: WorkReportModel::forReview()):
+// every report of the term, drafts included, and a 'none' row for each
+// course instructor who hasn't started that month's report. Filters: month
+// (the newest by default), status, search. The counts follow the filters
+// except the status one, so they always add up. A row opens to show the
+// items with the lecturer's ticks and comment. CSV: GET /reports/export.
 (function () {
-    const page = document.getElementById('evalPage');
     const dataEl = document.getElementById('evData');
-    if (!page || !dataEl) return;
-
+    if (!dataEl) return;
     const DATA = JSON.parse(dataEl.textContent);
-    const ASSIGNMENTS = DATA.assignments;
 
-    // Submissions by "staff|course|week".
-    const SUBMITTED = new Map();
-    DATA.evaluations.forEach(e => {
-        SUBMITTED.set(e.staff_code + '|' + e.course_code + '|' + e.week, e);
-    });
-
-    const state = { search: '', status: 'all', sort: 'week' };
-    let period = null;
-    let rows = [];            // every due row in the period, before search/status filters
-    let openKey = null;
-
+    const STATUS = { none: 'Not started', draft: 'Draft', submitted: 'Submitted', evaluated: 'Evaluated' };
     const el = id => document.getElementById(id);
     const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, m => (
         { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]
     ));
+    const badge = (code, kind, title) => window.codeBadge ? codeBadge(code, kind, { title }) : esc(code);
+    const state = { month: el('evMonth').value, status: '', q: '' };
+    const open = new Set();          // rows opened (course|staff|month)
+    const keyOf = r => r.course_code + '|' + r.staff_code + '|' + r.month;
 
-    const toRating = n => Math.min(5, Math.max(1, Math.round(n)));
-
-    // 4–5 green, 3 amber, 1–2 red — same bands as the lecturer's history
-    // (js/instructor/courses.js).
-    function scoreBand(n) {
-        if (n >= 4) return 'high';
-        if (n === 3) return 'mid';
-        return 'low';
+    function inScope(r) {            // every filter but the status one
+        if (state.month && r.month !== state.month) return false;
+        if (!state.q) return true;
+        return [r.course_code, r.course_name, r.staff_code, r.staff_name, r.comment, r.evaluated_by]
+            .concat(r.items.map(i => i.description)).join(' ').toLowerCase().includes(state.q);
     }
 
-    const SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const shortDate = iso => { const [, m, d] = iso.split('-').map(Number); return d + ' ' + SHORT[m - 1]; };
-
-    /** Label for a lecturer or junior staff member: the standard code badge, then the name. */
-    const person = (code, name, kind) => `
-        <div class="lec-identity">
-            ${codeBadge(code, kind, { title: name })}
-            <span class="lec-name">${esc(name)}</span>
-        </div>`;
-
-    // ------------------------------------------------------------- building
-    /** One row per assignment per teaching week of the period. */
-    function buildRows() {
-        rows = [];
-        (period ? period.weeks : []).forEach(w => {
-            ASSIGNMENTS.forEach(a => {
-                const key = a.staff_code + '|' + a.course_code + '|' + w.start;
-                const sub = SUBMITTED.get(key) || null;
-                rows.push({
-                    key, week: w, a, sub,
-                    score: sub ? toRating(Number(sub.rating)) : null,
-                });
-            });
-        });
-    }
-
-    function visible() {
-        const q = state.search.trim().toLowerCase();
-        const list = rows.filter(r => {
-            if (state.status === 'evaluated' && !r.sub) return false;
-            if (state.status === 'missing' && r.sub) return false;
-            if (q) {
-                const hay = (r.a.staff_name + ' ' + r.a.staff_code + ' ' + r.a.course_code + ' ' +
-                    r.a.course_name + ' ' + r.a.lecturer + ' ' + r.a.lecturer_name).toLowerCase();
-                if (!hay.includes(q)) return false;
-            }
-            return true;
-        });
-
-        // Not-evaluated rows have no score; they sort after scored ones either way.
-        const byScore = dir => (x, y) => (x.score === null) - (y.score === null) || dir * ((x.score || 0) - (y.score || 0));
-        const byWeek = (x, y) => y.week.start.localeCompare(x.week.start);
-        if (state.sort === 'score-desc') list.sort((x, y) => byScore(-1)(x, y) || byWeek(x, y));
-        else if (state.sort === 'score-asc') list.sort((x, y) => byScore(1)(x, y) || byWeek(x, y));
-        else if (state.sort === 'name') list.sort((x, y) => x.a.staff_name.localeCompare(y.a.staff_name) || byWeek(x, y));
-        else if (state.sort === 'lecturer') list.sort((x, y) => x.a.lecturer_name.localeCompare(y.a.lecturer_name) || byWeek(x, y));
-        else list.sort((x, y) => byWeek(x, y) || x.a.staff_name.localeCompare(y.a.staff_name));
-        return list;
-    }
-
-    // ------------------------------------------------------------- rendering
-    function renderList() {
-        const list = visible();
-
-        el('evBody').innerHTML = list.map(r => `
-            <tr class="eval-row" data-key="${esc(r.key)}">
-                <td>${person(r.a.staff_code, r.a.staff_name, 'staff')}</td>
-                <td>
-                    ${codeBadge(r.a.course_code, 'course', { title: r.a.course_name })}
-                    <p class="page-head-sub" style="margin:2px 0 0;">${esc(r.a.course_name)}</p>
-                </td>
-                <td>${person(r.a.lecturer, r.a.lecturer_name, 'lecturer')}</td>
-                <td class="eval-week-cell">
-                    <strong>Week ${r.week.number}</strong>
-                    <span>${esc(shortDate(r.week.start))}</span>
-                </td>
-                <td>
-                    ${r.sub
-                        ? `<span class="eval-score-pill score-${scoreBand(r.score)}">${r.score} / 5</span>`
-                        : '<span class="text-muted">—</span>'}
-                </td>
-                <td style="text-align:right;">
-                    ${r.sub
-                        ? '<span class="pill pill-active">Evaluated</span>'
-                        : '<span class="pill pill-warn">Not evaluated</span>'}
-                </td>
-            </tr>`).join('');
-
-        el('evEmpty').hidden = list.length > 0;
-        el('evEmpty').textContent = rows.length ? 'No evaluations match those filters.' : 'No teaching weeks in this period.';
-        const filtered = state.search || state.status !== 'all';
-        el('evClear').hidden = !filtered;
-        el('evCount').textContent = filtered
-            ? `Showing ${list.length} of ${rows.length} evaluations due in ${period.label}`
-            : `${rows.length} evaluations due in ${period.label}`;
+    function detail(r) {
+        if (!r.items.length) return '<p class="wr-empty">Nothing written yet.</p>';
+        const items = r.items.map(i => {
+            const cls = i.acknowledged === true ? 'is-acknowledged' : i.acknowledged === false ? 'is-not-acknowledged' : '';
+            const icon = i.acknowledged === true ? '<i class="fa-solid fa-check"></i> ' : i.acknowledged === false ? '<i class="fa-solid fa-xmark"></i> ' : '';
+            return `<li class="wr-item ${cls}">${icon}${esc(i.description)}</li>`;
+        }).join('');
+        return `<ol class="wr-items">${items}</ol>` + (r.comment ? `<p class="wr-comment-read">${esc(r.comment)}</p>` : '');
     }
 
     function render() {
-        renderList();
+        const scoped = DATA.reports.filter(inScope);
+        const counts = { none: 0, draft: 0, submitted: 0, evaluated: 0 };
+        scoped.forEach(r => { counts[r.status]++; });
+        el('evCounts').innerHTML = `<div class="wr-count"><strong>${scoped.length}</strong>Expected</div>` +
+            Object.keys(counts).map(k => `<div class="wr-count"><strong>${counts[k]}</strong>${STATUS[k]}</div>`).join('');
+
+        const rows = scoped.filter(r => !state.status || r.status === state.status);
+        el('evBody').innerHTML = rows.map(r => {
+            const k = keyOf(r);
+            const main = `
+                <tr class="wr-row" data-key="${esc(k)}" aria-expanded="${open.has(k)}">
+                    <td>${esc(r.month_label)}</td>
+                    <td><div class="lec-identity">${badge(r.course_code, 'course', r.course_name)}<span class="lec-name">${esc(r.course_name)}</span></div></td>
+                    <td><div class="lec-identity">${badge(r.staff_code, 'staff', r.staff_name)}<span class="lec-name">${esc(r.staff_name)}</span></div></td>
+                    <td><span class="wr-status wr-status-${esc(r.status)}">${STATUS[r.status]}</span></td>
+                    <td class="num">${r.items.length || '—'}</td>
+                    <td class="num">${r.status === 'evaluated' ? r.acknowledged + ' of ' + r.items.length : '—'}</td>
+                    <td>${r.evaluated_by ? badge(r.evaluated_by, 'lecturer', r.evaluated_by_name) : '—'}</td>
+                </tr>`;
+            return main + (open.has(k) ? `<tr class="wr-detail"><td colspan="7">${detail(r)}</td></tr>` : '');
+        }).join('');
+        el('evEmpty').hidden = rows.length > 0;
+
+        const q = new URLSearchParams();
+        if (DATA.termId) q.set('term', DATA.termId);
+        if (state.month) q.set('month', state.month);
+        el('evCsv').href = '/reports/export?' + q;
     }
 
-    // ---------------------------------------------------------------- drawer
-    function openDrawer(key) {
-        const r = rows.find(x => x.key === key);
-        if (!r) return;
-        openKey = key;
-
-        el('evDrawerTag').textContent = (r.sub ? 'Evaluated' : 'Not evaluated') + ' · Week ' + r.week.number + ', ' + r.week.semName;
-        el('evDrawerName').textContent = r.a.staff_name;
-        el('evDrawerCourse').textContent = r.a.course_code + ' · ' + r.a.course_name + ' · lecturer in charge ' + r.a.lecturer_name;
-
-        if (!r.sub) {
-            el('evDrawerBody').innerHTML = `
-                <div class="eval-missing-note">
-                    <i class="fa-regular fa-clock"></i>
-                    <div>
-                        <strong>No evaluation for this week</strong>
-                        <p>${esc(r.a.lecturer_name)} has not evaluated ${esc(r.a.staff_name)} on ${esc(r.a.course_code)}
-                           for the week of ${esc(shortDate(r.week.start))}.</p>
-                    </div>
-                </div>`;
-        } else {
-            const e = r.sub;
-            el('evDrawerBody').innerHTML = `
-                <div class="eval-drawer-score band-${scoreBand(r.score)}">
-                    <span class="eval-drawer-stars" aria-label="${r.score} out of 5">
-                        ${[1, 2, 3, 4, 5].map(n => `<i class="fa-solid fa-star ${n <= r.score ? 'is-on' : ''}"></i>`).join('')}
-                    </span>
-                    <span class="eval-drawer-score-num">${r.score}</span>
-                    <span class="eval-drawer-score-of">out of 5</span>
-                    <span class="eval-drawer-score-date">Submitted ${esc(e.date)}</span>
-                </div>
-
-                <div class="eval-drawer-section">
-                    <h4>Lecturer's comment</h4>
-                    ${e.comment
-                        ? `<p class="eval-drawer-text eval-drawer-quote">${esc(e.comment)}</p>`
-                        : '<p class="eval-drawer-text"><em>No comment was added — a rating only.</em></p>'}
-                </div>`;
-        }
-
-        el('evDrawer').hidden = false;
-        el('evDrawerBackdrop').hidden = false;
-    }
-
-    function closeDrawer() {
-        openKey = null;
-        el('evDrawer').hidden = true;
-        el('evDrawerBackdrop').hidden = true;
-    }
-
-    // ---------------------------------------------------------------- wiring
-    PeriodNav.create(el('evPeriodNav'), {
-        calendar: DATA.calendar,
-        units: ['week', 'month', 'semester', 'year'],
-        onChange(p) {
-            period = p;
-            buildRows();
-            if (openKey) closeDrawer();
-            render();
-        },
-    });
-
-    el('evSearch').addEventListener('input', e => { state.search = e.target.value; renderList(); });
-    el('evSort').addEventListener('change', e => { state.sort = e.target.value; renderList(); });
-
-    function setStatus(status) {
-        state.status = status;
-        el('evStatusSeg').querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b.dataset.status === status));
+    el('evMonth').addEventListener('change', e => { state.month = e.target.value; render(); });
+    el('evSearch').addEventListener('input', e => { state.q = e.target.value.trim().toLowerCase(); render(); });
+    el('evStatus').addEventListener('click', e => {
+        const b = e.target.closest('[data-status]');
+        if (!b) return;
+        state.status = b.dataset.status;
+        el('evStatus').querySelectorAll('.seg-btn').forEach(x => x.classList.toggle('active', x === b));
         render();
-    }
-
-    el('evStatusSeg').addEventListener('click', e => {
-        const btn = e.target.closest('[data-status]');
-        if (btn) setStatus(btn.dataset.status);
     });
-
-    el('evClear').addEventListener('click', () => {
-        state.search = '';
-        el('evSearch').value = '';
-        setStatus('all');
-    });
-
     el('evBody').addEventListener('click', e => {
-        const row = e.target.closest('.eval-row');
-        if (row) openDrawer(row.dataset.key);
+        const tr = e.target.closest('.wr-row');
+        if (!tr) return;
+        const k = tr.dataset.key;
+        open.has(k) ? open.delete(k) : open.add(k);
+        render();
     });
 
-    el('evDrawerClose').addEventListener('click', closeDrawer);
-    el('evDrawerBackdrop').addEventListener('click', closeDrawer);
-    document.addEventListener('keydown', e => {
-        if (e.key === 'Escape' && !el('evDrawer').hidden) closeDrawer();
-    });
-
-    // Export is a report the backend will render; say so rather than pretending.
-    el('evalExportBtn').addEventListener('click', () => {
-        ttToast.info('Export needs the backend — not wired up yet.');
-    });
+    render();
 })();

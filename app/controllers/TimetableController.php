@@ -5,8 +5,10 @@ namespace app\controllers;
 use app\core\Controller;
 use app\core\Request;
 use app\models\CourseModel;
+use app\models\CourseWorkloadModel;
 use app\models\NotificationModel;
 use app\models\RoomModel;
+use app\models\TermModel;
 use app\models\TimetableSessionModel;
 
 // TimetableController: the weekly schedule grid at /timetable.
@@ -116,6 +118,11 @@ class TimetableController extends Controller
     $requests = []; // officers have none — only academic staff send schedule requests
     if ($role === 'academic_staff') {
         $sessions = $sessionModel->forStaffManager($_SESSION['staff_code']);
+        // Plus the sessions they attend as an INSTRUCTOR of the current
+        // semester (Workload matrix: Practicals -> labs/practicals,
+        // Tutorials -> tutorials). They manage none of those, so without
+        // this an instructor's timetable was empty.
+        $sessions = self::withInstructorSessions($sessions, $_SESSION['staff_code']);
         $requests = $sessionModel->getRequestsForStaff($_SESSION['staff_code']);
 
         // Merge schedule requests into the standard sessions array
@@ -160,6 +167,28 @@ class TimetableController extends Controller
 
 
 
+
+    /**
+     * $sessions plus $staff's instructor sessions in the current term
+     * (CourseWorkloadModel::sessionsForInstructor(), same row shape), each
+     * session once: a course they both manage and instruct is not doubled.
+     */
+    private static function withInstructorSessions(array $sessions, string $staff): array
+    {
+        $term = TermModel::current();
+        if ($term === null) {
+            return $sessions;
+        }
+        $key = fn(array $s) => $s['course_code'] . '|' . $s['day_of_week'] . '|' . $s['start_hour'] . '|' . $s['session_type'];
+        $seen = array_flip(array_map($key, $sessions));
+        foreach ((new CourseWorkloadModel())->sessionsForInstructor($staff, $term) as $s) {
+            if (!isset($seen[$key($s)])) {
+                $seen[$key($s)] = true;
+                $sessions[] = $s;
+            }
+        }
+        return $sessions;
+    }
 
     public function schedule(Request $request)
     {

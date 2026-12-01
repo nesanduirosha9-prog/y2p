@@ -39,13 +39,20 @@
         const blocked = closed || !s.active || s.paused || leave;
         const reason = closed ? cal.why : !s.active ? 'Inactive' : s.paused ? 'Paused' : leave ? leaveReason(s.code, iso) : '';
 
+        // Sessions they cover that day for a colleague on leave (Phase 9):
+        // busy then, as in their own sessions.
+        const covers = (DATA.covers || []).filter(c => c.to === s.code && c.date === iso);
+
         let count = 0;
         const cells = SLOTS.map(slot => {
             const booked = DS.duties().some(d => d.date === iso && d.assigned.includes(s.code) && d.slots.includes(slot));
-            const isFree = !blocked && !booked && free.includes(slot);
+            const hour = DATA.slotHours[slot];
+            const cover = covers.find(c => hour >= c.start_hour && hour < c.end_hour);
+            const isFree = !blocked && !booked && !cover && free.includes(slot);
             if (isFree) count++;
             const cls = booked ? 'is-booked' : isFree ? 'is-free' : 'is-busy';
-            const t = booked ? 'On duty' : isFree ? 'Free' : (reason || 'Unavailable');
+            const t = booked ? 'On duty' : isFree ? 'Free'
+                : (blocked ? reason : cover ? `Covering ${cover.from}'s session` : '') || 'Unavailable';
             return `<td class="avail-cell ${cls}" title="${esc(slot + ' · ' + t)}"></td>`;
         }).join('');
 

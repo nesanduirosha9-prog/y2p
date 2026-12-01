@@ -4,7 +4,7 @@
 --   2. one row per person on this week's seeded duties (seed 044), so that
 --      every current duty assignment has its log row, as the real code will
 --      always write one;
---   3. a few duties from the last two weeks, which exist only here (their
+--   3. a few past duties (the last two weeks, and one in October), which exist only here (their
 --      duties rows were never seeded), to show that History outlives the
 --      duty itself.
 --
@@ -14,7 +14,7 @@
 -- for a course row, the course's lecturer in course_staff (the lowest code if
 -- it has two); for a duty row, the lecturer who requested the duty.
 --
--- 2026-04-27 is the start of Semester 1 2025/26, the current term (seed 030).
+-- 2026-10-05 is the start of Semester 2 2025/26, the current term (seed 030).
 -- Every row here is that term's (term_id, and term_label as a snapshot); the
 -- archived 2024/25 term's History is in seed 046.
 --
@@ -23,8 +23,8 @@
 -- allocation_log; the application only inserts.
 DELETE FROM allocation_log;
 
-SET @term = (SELECT id FROM terms WHERE academic_year = '2025/26' AND semester = 1);
-SET @label = 'Semester 1 2025/26';
+SET @term = (SELECT id FROM terms WHERE academic_year = '2025/26' AND semester = 2);
+SET @label = 'Semester 2 2025/26';
 
 -- 1. Semester-start allocations. The title is the course's type label,
 --    found the same way the matrix finds it (CourseWorkloadModel::courses()):
@@ -33,7 +33,7 @@ SET @label = 'Semester 1 2025/26';
 --    Tutorials when it has a tutorial, else Not set.
 INSERT INTO allocation_log (id, term_id, term_label, kind, event_date, staff_code, how, note,
                             course_code, course_name, lecturer_code, lecturer_name, title, actor_code)
-SELECT UUID(), @term, @label, 'course', '2026-04-27', ss.staff_code, 'allocated', 'semester start',
+SELECT UUID(), @term, @label, 'course', '2026-10-05', ss.staff_code, 'allocated', 'semester start',
        c.code, c.title, l.code, l.name,
        CASE
            WHEN sup.support_type = 'practicals'         THEN 'Practicals'
@@ -66,12 +66,15 @@ JOIN courses c ON c.code = d.course_code
 LEFT JOIN staff l ON l.code = d.requester_code
 WHERE d.term_id = @term;
 
--- 3. Past duties (last two weeks).
+-- 3. Past duties: Thursday of last week (MAB, MEQ), Thursday the week before
+--    (TMF), and Monday five weeks ago, when MAB was on sick leave (seed 009)
+--    and MNA covered. Nobody here had a session of their own then. (On the
+--    demo date: 26 Nov, 19 Nov, 26 Oct 2026; Tue 24 Nov is Il Full Moon Poya.)
 SET @mon = CURDATE() - INTERVAL WEEKDAY(CURDATE()) DAY;
 
 INSERT INTO allocation_log (id, term_id, term_label, kind, event_date, staff_code, how, note,
                             course_code, course_name, lecturer_code, lecturer_name, title, start_hour, duration_hours, actor_code) VALUES
-    (UUID(), @term, @label, 'duty', @mon - INTERVAL 6 DAY,  'MAB', 'auto',   NULL,                        'CS2201', 'Data Structures & Algorithms', 'PRM', 'Prof. R. Munasinghe',  'Lab Assessment',          10, 2, 'MKA'),
-    (UUID(), @term, @label, 'duty', @mon - INTERVAL 6 DAY,  'MEQ', 'auto',   NULL,                        'CS2201', 'Data Structures & Algorithms', 'PRM', 'Prof. R. Munasinghe',  'Lab Assessment',          10, 2, 'MKA'),
-    (UUID(), @term, @label, 'duty', @mon - INTERVAL 5 DAY,  'MNA', 'cover',  'covering MAB (Sick leave)', 'CS3301', 'Software Engineering',         'DSC', 'Dr. S. Chandrasekara', 'Project Progress Review', 13, 2, 'MKA'),
-    (UUID(), @term, @label, 'duty', @mon - INTERVAL 14 DAY, 'TMF', 'manual', 'added by hand',             'IS1103', 'Spreadsheet Applications',     'DLO', 'Dr. L. Obeyesekere',   'Lab Quiz',                9,  1, 'MKA');
+    (UUID(), @term, @label, 'duty', @mon - INTERVAL 4 DAY,  'MAB', 'auto',   NULL,                        'SCS2315', 'Electronics and Physical Computing', 'DAD', 'Dr. A. Dissanayake',  'Lab Assessment',          10, 2, 'MKA'),
+    (UUID(), @term, @label, 'duty', @mon - INTERVAL 4 DAY,  'MEQ', 'auto',   NULL,                        'SCS2315', 'Electronics and Physical Computing', 'DAD', 'Dr. A. Dissanayake',  'Lab Assessment',          10, 2, 'MKA'),
+    (UUID(), @term, @label, 'duty', @mon - INTERVAL 35 DAY, 'MNA', 'cover',  'covering MAB (Sick leave)', 'SCS3314', 'Database Programming',               'DLW', 'Dr. L. Weerasinghe',  'Project Progress Review', 13, 2, 'MKA'),
+    (UUID(), @term, @label, 'duty', @mon - INTERVAL 11 DAY, 'TMF', 'manual', 'added by hand',             'IS1210',  'Database Systems',                   'PJO', 'Prof. J. Opanayake',  'Lab Quiz',                9,  1, 'MKA');

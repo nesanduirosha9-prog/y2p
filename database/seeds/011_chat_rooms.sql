@@ -7,4 +7,4 @@ DELETE FROM chat_rooms;
 SET @chat_cs2202_lab_group = UUID();
 
 INSERT INTO chat_rooms (id, name, chat_type, course_code) VALUES
-    (@chat_cs2202_lab_group, 'CS2202 Lab Group', 'group', 'CS2202');
+    (@chat_cs2202_lab_group, 'SCS1309 Lab Group', 'group', 'SCS1309');

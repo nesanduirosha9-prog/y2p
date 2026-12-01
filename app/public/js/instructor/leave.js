@@ -5,7 +5,16 @@
 //
 // Leave is approved on paper outside the system, so saving only records it —
 // there is no status. It stays in Upcoming until its last day has passed,
-// then moves to History. Before its first day it can be edited or cancelled.
+// then moves to History. It can be cancelled before its first day, and
+// changed until its last: the days that have started stay as they were.
+//
+// Phase 9 step 2 (the server checks all of it again):
+//   - the calendar offers only working days of the semester (payload
+//     `calendar`: a weekend, a holiday or a break is greyed, the reason on hover);
+//   - the hours are 8:00-17:00, and today only times still ahead (`now`);
+//   - each day's cover list comes from GET /leave/cover-options: what you
+//     would miss that day, and who is free to cover it (the others greyed,
+//     with the reason).
 //
 // Saves go to the server (LeaveController): POST /leave creates, PUT
 // /leave/{id} edits, DELETE /leave/{id} cancels. Each success answers with
@@ -24,6 +33,27 @@ document.addEventListener('DOMContentLoaded', () => {
     // share the member's rank, so they share its badge style too.
     const COVERS = payload.covers || [];
     const COVER_BADGE = payload.rank === 'senior' ? 'code-badge--lecturer' : 'code-badge--staff';
+    const NOW = payload.now || '00:00';
+    const CAL = payload.calendar;                    // null: no semester is published
+    const CLOSED = (CAL && CAL.closed) || {};
+    /** Why a day can't be picked, or '' when it can (the server checks again). */
+    function closedWhy(dateStr, dateObj) {
+        if (dateStr < TODAY) return 'This day has passed.';
+        if (dateObj.getDay() === 0 || dateObj.getDay() === 6) return 'A weekend.';
+        if (!CAL) return 'No semester is published.';
+        if (dateStr === TODAY && NOW >= '16:30') return 'The working day is nearly over.';
+        if (dateStr === TODAY && lockedHours !== undefined && editingId && lockedDates.length
+            && ((lockedHours && lockedHours.from) || payload.dayStart) <= NOW) {
+            return "Today's hours of this leave have already started.";
+        }
+        if (dateStr < CAL.first || dateStr > CAL.last) return 'Outside ' + CAL.label + '.';
+        return CLOSED[dateStr] || '';
+    }
+    /** A leave's days that have started (an edit keeps them as they were), as on the server. */
+    function startedDays(rec) {
+        const started = (rec.time_from || payload.dayStart) <= NOW;
+        return rec.days.map(d => d.date).filter(d => d < TODAY || (d === TODAY && started));
+    }
 
     function isUpcoming(l) { return l.end_date >= TODAY; }
 
@@ -35,10 +65,9 @@ document.addEventListener('DOMContentLoaded', () => {
         return `${hour12}:${String(m).padStart(2, '0')} ${suffix}`;
     }
 
+    /** Escapes for HTML text AND quoted attributes (title="…", data-…="…"): & < > " '. */
     function esc(str) {
-        const div = document.createElement('div');
-        div.textContent = str || '';
-        return div.innerHTML;
+        return String(str ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     }
 
     function toast(message, isError) {
@@ -96,11 +125,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function rowOf(key, l) {
         if (key === 'history') return `<tr>${cellsOf(l)}</tr>`;
-        // Same rule as the server: edit or cancel only before the first day.
-        const actions = l.start_date > TODAY
-            ? `<button type="button" class="btn-secondary-sm" data-edit-id="${esc(l.id)}">Edit</button>
-               <button type="button" class="btn-secondary-sm" data-cancel-id="${esc(l.id)}">Cancel</button>`
-            : '';
+        // Same rules as the server: edit while a day is still ahead, cancel before the first day.
+        const editable = startedDays(l).length < l.days.length;
+        const actions = (editable ? `<button type="button" class="btn-secondary-sm" data-edit-id="${esc(l.id)}">Edit</button>` : '')
+            + (l.start_date > TODAY ? ` <button type="button" class="btn-secondary-sm" data-cancel-id="${esc(l.id)}">Cancel</button>` : '');
         return `<tr>${cellsOf(l)}<td class="leave-actions">${actions}</td></tr>`;
     }
 
@@ -116,7 +144,7 @@ document.addEventListener('DOMContentLoaded', () => {
         page.querySelector(`[data-summary="${key}"]`).textContent = filtered
             ? `Showing ${list.length} of ${all.length}`
             : key === 'upcoming'
-                ? 'Leave can be edited or cancelled up to the day before it starts.'
+                ? 'Leave can be cancelled up to the day before it starts, and changed until its last day.'
                 : `${all.length} past leave record${all.length === 1 ? '' : 's'}`;
         page.querySelector(`[data-count="${key}"]`).textContent = all.length;
         page.querySelector(`[data-filters="${key}"] [data-clear]`).hidden = !filtered;
@@ -203,6 +231,10 @@ document.addEventListener('DOMContentLoaded', () => {
     let isPartialDay = false;
     let perDayCover = {}; // { 'YYYY-MM-DD': { code: 'MKO', name: 'Mr. Kojo Amoah' } }
     let editingId = null; // id of the leave being edited, null for a new one
+    let lockedDates = []; // an edited leave's days that have started: kept as they were
+    let coverInfo = {};   // date => { covering: [...], options: [{code, name, available, why}] } (the server's)
+    let coverSeq = 0;     // only the latest cover-options answer is used
+    let lockedHours = null; // an edited leave that has started: { from, to } (null = full day) — they can't change
 
     function fmt(date) {
         const y = date.getFullYear();
@@ -236,23 +268,32 @@ document.addEventListener('DOMContentLoaded', () => {
             const classes = ['lv-day'];
             if (selectedDates.includes(dateStr)) classes.push('lv-day-selected');
             if (dateStr === TODAY) classes.push('lv-day-today');
-            // Leave cannot be requested for a past date or a weekend (the server refuses them too).
-            const past = dateStr < TODAY;
-            const weekend = dateObj.getDay() === 0 || dateObj.getDay() === 6;
-            if (past) classes.push('lv-day-past');
-            if (weekend) classes.push('lv-day-weekend');
-            html += `<button type="button" class="${classes.join(' ')}" data-date="${dateStr}"${past || weekend ? ' disabled' : ''}>${d}</button>`;
+            // Only working days of the semester can be picked (the server refuses the rest too).
+            const locked = lockedDates.includes(dateStr);
+            const why = locked ? 'Already started: it stays as it was.' : closedWhy(dateStr, dateObj);
+            if (dateStr < TODAY) classes.push('lv-day-past');
+            else if (dateObj.getDay() === 0 || dateObj.getDay() === 6) classes.push('lv-day-weekend');
+            else if (why) classes.push(CLOSED[dateStr] ? 'lv-day-closed' : 'lv-day-past');
+            if (locked) classes.push('lv-day-locked');
+            html += `<button type="button" class="${classes.join(' ')}" data-date="${dateStr}"${why ? ` disabled title="${esc(why)}"` : ''}>${d}</button>`;
         }
         grid.innerHTML = html;
 
-        grid.querySelectorAll('.lv-day:not(.lv-day-empty):not(.lv-day-past):not(.lv-day-weekend)').forEach(btn => {
+        grid.querySelectorAll('.lv-day:not([disabled])').forEach(btn => {
             btn.addEventListener('click', () => {
                 const dateStr = btn.dataset.date;
                 const idx = selectedDates.indexOf(dateStr);
                 if (idx > -1) selectedDates.splice(idx, 1); else selectedDates.push(dateStr);
+                // Today, once the working day has started: only hours still ahead.
+                if (idx === -1 && dateStr === TODAY && NOW >= payload.dayStart && !isPartialDay && !lockedDates.length) {
+                    setPartial(true);
+                    ttToast.info('Today has started, so only hours still ahead can be taken.');
+                }
                 renderCalendar();
                 renderSelectedChips();
                 renderPerDayCoverCards();
+                refreshTimes();
+                loadCoverOptions();
                 validateForm();
             });
         });
@@ -272,8 +313,9 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         }
 
-        host.innerHTML = selectedDates.map(d =>
-            `<span class="lv-date-chip"><span><i class="fa-regular fa-calendar"></i> ${d}</span> <button type="button" data-date="${d}" title="Remove date"><i class="fa-solid fa-xmark"></i></button></span>`
+        host.innerHTML = selectedDates.map(d => lockedDates.includes(d)
+            ? `<span class="lv-date-chip is-locked" title="Already started: it stays as it was"><span><i class="fa-solid fa-lock"></i> ${d}</span></span>`
+            : `<span class="lv-date-chip"><span><i class="fa-regular fa-calendar"></i> ${d}</span> <button type="button" data-date="${d}" title="Remove date"><i class="fa-solid fa-xmark"></i></button></span>`
         ).join('');
         host.querySelectorAll('button').forEach(btn => {
             btn.addEventListener('click', () => {
@@ -282,6 +324,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 renderCalendar();
                 renderSelectedChips();
                 renderPerDayCoverCards();
+                refreshTimes();
+                loadCoverOptions();
                 validateForm();
             });
         });
@@ -318,6 +362,26 @@ document.addEventListener('DOMContentLoaded', () => {
         selectedDates.forEach(d => {
             const assigned = perDayCover[d];
             const hasAssigned = !!assigned;
+            const info = coverInfo[d];
+            // What you would miss that day (the server's answer), above its cover list.
+            const missLine = lockedDates.includes(d) ? ''
+                : !info ? '<p class="lv-miss is-loading"><i class="fa-solid fa-spinner fa-spin"></i> Checking what you would miss, and who is free…</p>'
+                : info.unchecked ? '<p class="lv-miss is-warn"><i class="fa-solid fa-triangle-exclamation"></i> Could not check who is free; the cover is checked when you save.</p>'
+                : info.covering.length
+                    ? `<p class="lv-miss"><i class="fa-solid fa-person-chalkboard"></i> You would miss: ${info.covering.map(c => `<strong>${esc(c.what)}</strong> ${esc(c.hours)}`).join(', ')}</p>`
+                    : '<p class="lv-miss is-none"><i class="fa-regular fa-circle-check"></i> Nothing of yours to cover in these hours; a cover is still named.</p>';
+
+            if (lockedDates.includes(d)) {
+                html += `
+                <div class="lv-per-day-card is-locked" data-date="${esc(d)}">
+                    <div class="lv-per-day-card-header">
+                        <span class="lv-card-date-badge"><i class="fa-solid fa-lock"></i> ${esc(formatDayLabel(d))}</span>
+                        <span class="lv-card-note">Started: stays as it was</span>
+                    </div>
+                    <div class="lv-locked-cover"><span class="code-badge ${COVER_BADGE}">${esc(assigned ? assigned.code : '')}</span> ${esc(assigned ? assigned.name : '')}</div>
+                </div>`;
+                return;
+            }
 
             let triggerHtml = '';
             if (hasAssigned) {
@@ -337,16 +401,27 @@ document.addEventListener('DOMContentLoaded', () => {
                 `;
             }
 
-            const itemsHtml = COVERS.map(inst => {
+            // The server's list (free first, the others greyed with the reason),
+            // or every colleague while it loads.
+            const options = info ? info.options : COVERS.map(c => ({ ...c, available: true, why: null }));
+            const itemsHtml = options.map(inst => {
                 const isSel = hasAssigned && assigned.code === inst.code;
+                if (!inst.available) {
+                    return `
+                    <div class="lv-combobox-item is-unavailable" aria-disabled="true" data-search="${esc(inst.code + ' ' + inst.name)}" title="${esc(inst.why)}">
+                        <span class="code-badge ${COVER_BADGE}">${esc(inst.code)}</span>
+                        <span class="lv-combobox-name">${esc(inst.name)}<small>${esc(inst.why)}</small></span>
+                    </div>`;
+                }
                 return `
-                    <div class="lv-combobox-item ${isSel ? 'selected' : ''}" data-date="${esc(d)}" data-code="${esc(inst.code)}" data-name="${esc(inst.name)}">
+                    <div class="lv-combobox-item ${isSel ? 'selected' : ''}" data-date="${esc(d)}" data-code="${esc(inst.code)}" data-name="${esc(inst.name)}" data-search="${esc(inst.code + ' ' + inst.name)}">
                         <span class="code-badge ${COVER_BADGE}">${esc(inst.code)}</span>
                         <span class="lv-combobox-name">${esc(inst.name)}</span>
                         ${isSel ? '<i class="fa-solid fa-check" style="color: #2563eb; font-size: 11px;"></i>' : ''}
                     </div>
                 `;
             }).join('');
+            const freeCount = info ? info.options.filter(o => o.available).length : null;
 
             html += `
                 <div class="lv-per-day-card" data-date="${esc(d)}">
@@ -354,6 +429,8 @@ document.addEventListener('DOMContentLoaded', () => {
                         <span class="lv-card-date-badge"><i class="fa-regular fa-calendar"></i> ${esc(formatDayLabel(d))}</span>
                         ${hasAssigned ? '<span style="font-size: 11px; color: #10b981; font-weight: 700;"><i class="fa-solid fa-circle-check"></i> Assigned</span>' : '<span style="font-size: 11px; color: #ef4444; font-weight: 700;"><i class="fa-solid fa-circle-exclamation"></i> Required</span>'}
                     </div>
+                    ${missLine}
+                    ${freeCount === 0 ? '<p class="lv-miss is-warn"><i class="fa-solid fa-triangle-exclamation"></i> Nobody is free to cover this day: choose other hours or another day.</p>' : ''}
                     <div class="lv-combobox" data-date="${esc(d)}">
                         <div class="lv-combobox-trigger" tabindex="0">
                             ${triggerHtml}
@@ -421,8 +498,9 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
 
-        // Click on item in dropdown
-        const item = e.target.closest('.lv-combobox-item');
+        // Click on item in dropdown (a greyed, unavailable one does nothing)
+        const item = e.target.closest('.lv-combobox-item:not(.is-unavailable)');
+        if (e.target.closest('.lv-combobox-item.is-unavailable')) return;
         if (item) {
             const d = item.dataset.date;
             const code = item.dataset.code;
@@ -450,9 +528,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         let visibleCount = 0;
         menu.querySelectorAll('.lv-combobox-item:not(.lv-item-clear)').forEach(it => {
-            const code = (it.dataset.code || '').toLowerCase();
-            const name = (it.dataset.name || '').toLowerCase();
-            const match = !q || code.includes(q) || name.includes(q);
+            const match = !q || (it.dataset.search || '').toLowerCase().includes(q);
             it.style.display = match ? '' : 'none';
             if (match) visibleCount++;
         });
@@ -489,12 +565,18 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!firstAssignedDate) return;
         const firstCover = perDayCover[firstAssignedDate];
 
+        const skipped = [];
         selectedDates.forEach(d => {
+            if (lockedDates.includes(d)) return;
+            const o = coverInfo[d] && coverInfo[d].options.find(x => x.code === firstCover.code);
+            if (o && !o.available) { skipped.push(formatDayLabel(d)); return; }
             perDayCover[d] = { ...firstCover };
         });
 
         renderPerDayCoverCards();
-        ttToast(`Applied ${firstCover.name} as cover for all selected days.`);
+        skipped.length
+            ? ttToast.warning(`${firstCover.name} is not free on ${skipped.join(', ')}: choose someone else for ${skipped.length === 1 ? 'that day' : 'those days'}.`)
+            : ttToast(`Applied ${firstCover.name} as cover for all selected days.`);
     });
 
     document.getElementById('lvPrevMonth').addEventListener('click', () => {
@@ -519,21 +601,98 @@ document.addEventListener('DOMContentLoaded', () => {
             previewEl.innerHTML = `<i class="fa-regular fa-clock"></i> ${fmtTime(from)} &ndash; ${fmtTime(to)}${hrsLabel}`;
         }
     }
-    document.getElementById('lvTimeFrom')?.addEventListener('input', updateTimePreview);
-    document.getElementById('lvTimeTo')?.addEventListener('input', updateTimePreview);
+    /**
+     * The hour pickers: 8:00-17:00 in half hours (the teaching day). With
+     * today among the dates, a start that has already passed is not offered.
+     */
+    const HALF_HOURS = [];
+    for (let m = 8 * 60; m <= 17 * 60; m += 30) HALF_HOURS.push(String(Math.floor(m / 60)).padStart(2, '0') + ':' + (m % 60 ? '30' : '00'));
+    function refreshTimes() {
+        const from = document.getElementById('lvTimeFrom'), to = document.getElementById('lvTimeTo');
+        if (!from || !to) return;
+        if (lockedDates.length) {
+            // A leave that has started keeps its hours exactly (even off the half-hour
+            // grid, or already past today): one option each, the stored values.
+            const f = (lockedHours && lockedHours.from) || '08:00', t = (lockedHours && lockedHours.to) || '17:00';
+            from.innerHTML = `<option value="${esc(f)}">${esc(fmtTime(f))}</option>`;
+            to.innerHTML = `<option value="${esc(t)}">${esc(fmtTime(t))}</option>`;
+            updateTimePreview();
+            return;
+        }
+        const wasFrom = from.value, wasTo = to.value;
+        const today = selectedDates.includes(TODAY);
+        from.innerHTML = HALF_HOURS.slice(0, -1).map(t =>
+            `<option value="${t}"${today && t <= NOW ? ' disabled' : ''}>${fmtTime(t)}</option>`).join('');
+        to.innerHTML = HALF_HOURS.slice(1).map(t => `<option value="${t}">${fmtTime(t)}</option>`).join('');
+        const firstFree = [...from.options].find(o => !o.disabled);
+        from.value = [...from.options].some(o => o.value === wasFrom && !o.disabled) ? wasFrom : (firstFree ? firstFree.value : '');
+        to.value = wasTo > from.value ? wasTo : HALF_HOURS[Math.min(HALF_HOURS.indexOf(from.value) + 8, HALF_HOURS.length - 1)];
+        // An end before the start is not offered.
+        [...to.options].forEach(o => { o.disabled = o.value <= from.value; });
+        updateTimePreview();
+    }
+    function timesChanged() { refreshTimes(); loadCoverOptions(); }
+    document.getElementById('lvTimeFrom')?.addEventListener('change', timesChanged);
+    document.getElementById('lvTimeTo')?.addEventListener('change', timesChanged);
+
+    /**
+     * Ask the server, for the picked days and hours: what would be missed,
+     * and who is free to cover (GET /leave/cover-options). A cover who is no
+     * longer free is taken off, and the person is told.
+     */
+    function loadCoverOptions() {
+        const dates = selectedDates.filter(d => !lockedDates.includes(d)).sort();
+        const seq = ++coverSeq;
+        if (!dates.length) { coverInfo = {}; renderPerDayCoverCards(); return; }
+        dates.forEach(d => { delete coverInfo[d]; });
+        renderPerDayCoverCards();
+        const q = new URLSearchParams({ dates: dates.join(',') });
+        if (isPartialDay) { q.set('from', document.getElementById('lvTimeFrom').value); q.set('to', document.getElementById('lvTimeTo').value); }
+        if (editingId) q.set('leave', editingId);
+        fetch('/leave/cover-options?' + q, { headers: { 'Accept': 'application/json' } })
+            .then(r => r.json()).catch(() => ({ success: false }))
+            .then(data => {
+                if (seq !== coverSeq) return;               // a newer question was asked
+                if (!data.success || !Array.isArray(data.days) || !data.days.length) {
+                    // Not checked (no semester, or the request failed): everyone is offered,
+                    // and the server checks the cover when the leave is saved.
+                    dates.forEach(d => { coverInfo[d] = { unchecked: true, covering: [], options: COVERS.map(c => ({ ...c, available: true, why: null })) }; });
+                    renderPerDayCoverCards();
+                    if (!data.success) toast(data.message || 'Could not check who is free.', true);
+                    return;
+                }
+                const dropped = [];
+                data.days.forEach(day => {
+                    coverInfo[day.date] = day;
+                    const pick = perDayCover[day.date];
+                    const o = pick && day.options.find(x => x.code === pick.code);
+                    if (o && !o.available) { dropped.push(`${pick.name} (${day.label}: ${o.why})`); delete perDayCover[day.date]; }
+                });
+                renderPerDayCoverCards();
+                validateForm();
+                if (dropped.length) ttToast.warning('No longer free, so taken off: ' + dropped.join('; ') + '.');
+            });
+    }
 
     // Leave Duration Segment (Full Day vs Time Range)
     const durationSeg = document.getElementById('lvDurationSeg');
-    durationSeg?.addEventListener('click', (e) => {
-        const btn = e.target.closest('.lv-seg-btn, .seg-btn');
-        if (!btn) return;
-        durationSeg.querySelectorAll('.lv-seg-btn, .seg-btn').forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-
-        isPartialDay = (btn.dataset.duration === 'partial');
+    function setPartial(partial) {
+        isPartialDay = partial;
+        durationSeg?.querySelectorAll('.lv-seg-btn, .seg-btn').forEach(b =>
+            b.classList.toggle('active', b.dataset.duration === (partial ? 'partial' : 'full')));
         const timeRow = document.getElementById('lvTimeInputsRow');
         if (timeRow) timeRow.hidden = !isPartialDay;
-        if (isPartialDay) updateTimePreview();
+        if (isPartialDay) refreshTimes();
+    }
+    durationSeg?.addEventListener('click', (e) => {
+        const btn = e.target.closest('.lv-seg-btn, .seg-btn');
+        if (!btn || btn.disabled) return;
+        if (btn.dataset.duration === 'full' && selectedDates.includes(TODAY) && NOW >= payload.dayStart) {
+            ttToast.warning('Today has started: a full day can only be taken from tomorrow. Remove today, or keep Specific Time.');
+            return;
+        }
+        setPartial(btn.dataset.duration === 'partial');
+        loadCoverOptions();
     });
 
     function validateForm() {
@@ -553,6 +712,9 @@ document.addEventListener('DOMContentLoaded', () => {
     function openPanel(rec) {
         editingId = rec && rec.id ? rec.id : null;
         selectedDates = rec && rec.id ? rec.days.map(d => d.date) : [];
+        lockedDates = rec && rec.id ? startedDays(rec) : [];
+        lockedHours = lockedDates.length ? (rec.time_from ? { from: rec.time_from, to: rec.time_to } : null) : undefined;
+        coverInfo = {};
         isPartialDay = !!(rec && rec.id && rec.time_from);
         perDayCover = {};
         if (rec && rec.id) {
@@ -560,13 +722,20 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         document.getElementById('lvType').value = editingId ? rec.leave_type : '';
         document.getElementById('lvReason').value = editingId ? (rec.reason || '') : '';
+        refreshTimes();
         document.getElementById('lvTimeFrom').value = isPartialDay ? rec.time_from : '08:00';
         document.getElementById('lvTimeTo').value = isPartialDay ? rec.time_to : '12:00';
+        refreshTimes();
+        // A leave that has started keeps its hours (the server refuses a change).
+        const hoursLocked = lockedDates.length > 0;
+        document.getElementById('lvTimeFrom').disabled = hoursLocked;
+        document.getElementById('lvTimeTo').disabled = hoursLocked;
+        durationSeg?.querySelectorAll('.lv-seg-btn, .seg-btn').forEach(b => { b.disabled = hoursLocked; });
 
         document.getElementById('lvPanelTitle').textContent = editingId ? 'Edit Leave' : 'Request Leave';
-        document.getElementById('lvPanelSub').textContent = editingId
-            ? 'Change your leave before it starts'
-            : 'Select dates and a cover for each day';
+        document.getElementById('lvPanelSub').textContent = !editingId
+            ? 'Select working days and a cover for each day'
+            : lockedDates.length ? 'The days that have started stay as they were' : 'Change your leave';
         document.getElementById('lvSubmitLabel').textContent = editingId ? 'Save Changes' : 'Submit';
 
         if (durationSeg) {
@@ -583,6 +752,7 @@ document.addEventListener('DOMContentLoaded', () => {
         renderSelectedChips();
         renderPerDayCoverCards();
         updateTimePreview();
+        loadCoverOptions();
         validateForm();
         panel.hidden = false;
         document.body.classList.add('lv-panel-open');

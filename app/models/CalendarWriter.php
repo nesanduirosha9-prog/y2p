@@ -108,17 +108,19 @@ class CalendarWriter
         }
         ksort($holidays);
 
-        // The current term: what has already happened stays as it was.
+        // The current term: what has already happened stays as it was. A week
+        // that has started (its Monday is before today) can't change: some of
+        // its days are past. A closure later this week is recorded as holidays.
         if ($published) {
             $old = AcademicCalendar::weeks($term);
             foreach ($old as $i => $w) {
-                if ($w['to'] >= $today) {
-                    break;                          // this week and later may change
+                if ($w['from'] >= $today) {
+                    break;                          // weeks starting today or later may change
                 }
                 $new = $weeks[$i] ?? null;
                 if ($new === null || $new['kind'] !== $w['kind'] || $new['name'] !== ($w['kind'] === 'teaching' ? null : $w['name'])) {
                     throw new DomainException('The week of ' . (new DateTimeImmutable($w['from']))->format('j M')
-                        . " has passed: weeks that have passed can't change.");
+                        . " has started: weeks that have started can't change (record a closure later this week as holidays)."); 
                 }
             }
             $past = fn(array $list) => array_filter($list, fn($d) => $d < $today, ARRAY_FILTER_USE_KEY);

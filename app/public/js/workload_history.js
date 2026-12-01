@@ -4,6 +4,8 @@
 //   duties   auto | requested (named by the lecturer) | manual | cover | replacement | removed |
 //            cancelled (the Coordinator called off an upcoming duty)
 //   courses  allocated (semester start) | added | removed
+//   covers   a session covered for a colleague on leave, once its day has
+//            passed (worked out from the leave, not logged; Phase 9)
 //
 // Three sources, merged:
 //   - DATA.records  this semester's allocation_log rows
@@ -77,6 +79,9 @@
 
     function staffName(code) { return staffByCode[code] ? staffByCode[code].name : code; }
 
+    /** The How label: a cover says whose place it took ("Covering for MKO"). */
+    const howLabel = r => r.covering ? 'Covering for ' + r.covering : (HOW_LABEL[r.how] || r.how);
+
     function allRecords() {
         return DATA.records.concat(liveDuty, liveCourse);
     }
@@ -90,7 +95,7 @@
             if (state.kind !== 'all' && r.kind !== state.kind) return false;
             if (q) {
                 const hay = [r.staff, staffName(r.staff), r.course, r.course_name, r.lecturer,
-                    r.lecturer_name, r.title, r.note, HOW_LABEL[r.how]].join(' ').toLowerCase();
+                    r.lecturer_name, r.title, r.note, howLabel(r)].join(' ').toLowerCase();
                 if (!hay.includes(q)) return false;
             }
             return true;
@@ -176,7 +181,9 @@
     function row(r) {
         const what = r.kind === 'duty'
             ? `<span class="hist-what">${esc(r.title)}</span><span class="hist-sub">${esc(hoursOf(r.slots))}</span>`
-            : `<span class="hist-what">${esc(r.title)}</span><span class="hist-sub">Course team</span>`;
+            : r.kind === 'cover'
+                ? `<span class="hist-what">${esc(r.title)}</span><span class="hist-sub">${esc(r.note)}</span>`
+                : `<span class="hist-what">${esc(r.title)}</span><span class="hist-sub">Course team</span>`;
         const wk = weekInfo[r.week];
         // A change to an upcoming duty is filed under the week it happened:
         // say when, under the duty's own date.
@@ -198,7 +205,7 @@
                 <td>${pick(r.lecturer, 'lecturer', r.lecturer_name)}</td>
                 <td>${what}</td>
                 <td>
-                    <span class="hist-how hist-how-${esc(r.how)}"${r.note ? ` title="${esc(r.note)}"` : ''}>${esc(HOW_LABEL[r.how] || r.how)}</span>
+                    <span class="hist-how hist-how-${esc(r.how)}"${r.note ? ` title="${esc(r.note)}"` : ''}>${esc(howLabel(r))}</span>
                 </td>
             </tr>`;
     }
@@ -252,7 +259,7 @@
             'What', 'Time', 'How', 'Note', 'Changed on'];
         const lines = visible().sort(bySort).map(r => [
             r.date, r.staff, staffName(r.staff), r.course, r.course_name, r.lecturer, r.lecturer_name,
-            r.kind === 'duty' ? r.title : r.title + ' (course team)', hoursOf(r.slots), HOW_LABEL[r.how] || r.how, r.note,
+            r.kind === 'course' ? r.title + ' (course team)' : r.title, hoursOf(r.slots), howLabel(r), r.note,
             r.happened && r.happened !== r.date ? r.happened : '',
         ].map(cell).join(','));
         const csv = '\uFEFF' + [head.map(cell).join(',')].concat(lines).join('\r\n');   // BOM: Excel reads UTF-8

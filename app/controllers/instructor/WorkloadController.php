@@ -8,11 +8,13 @@ use app\core\Request;
 use app\core\WorkloadPrototypeData;
 use app\models\AcademicCalendar;
 use app\models\CourseWorkloadModel;
+use app\models\CoverModel;
 use app\models\WorkloadRules;
 use app\models\DutyModel;
 use app\models\LeaveRequestModel;
 use app\models\NotificationModel;
 use app\models\TermModel;
+use app\models\WorkReportModel;
 
 // WorkloadController (instructor): the "My Workload" page (GET /workload),
 // a junior's own workload statement for the current semester. Phase 6.
@@ -32,7 +34,8 @@ use app\models\TermModel;
 //     (No personal "busy hours": decided 2026-11-28. Everything a person has
 //     belongs on their calendar, and Who's free uses only what the
 //     Coordinator assigned, duties and leave.)
-// Evaluation History tab: still a fixture (Part 4 owns evaluations).
+// Monthly reports tab (Phase 9): per course, per month, the work they did;
+// saved and submitted through WorkReportsController (WorkReportModel).
 //
 // SEMESTER TERMS (Phase 8, 2026-11-28). ?term=<id> shows a past semester,
 // read only (TermModel::pick(); drafts are not offered here, only on the
@@ -86,138 +89,30 @@ class WorkloadController extends Controller
                                                 fn($d) => $d['term_id'] === $term['id']));
         }
 
-        $evaluationHistory = [
-            [
-                'date' => '2026-03-20',
-                'week' => 'Week 5',
-                'month' => 'March 2026',
-                'semester' => 'Semester 1 - 2026',
-                'year' => '2026',
-                'course_code' => 'CS3401',
-                'course_name' => 'Fundamentals of Computing Lab',
-                'session_type' => 'Lab Sessions',
-                'rating' => null,
-                'status' => 'Not Evaluated',
-                'is_other' => false,
-            ],
-            [
-                'date' => '2026-03-19',
-                'week' => 'Week 5',
-                'month' => 'March 2026',
-                'semester' => 'Semester 1 - 2026',
-                'year' => '2026',
-                'course_code' => 'CS2203',
-                'course_name' => 'Operating Systems',
-                'session_type' => 'Cover Duty',
-                'rating' => null,
-                'status' => 'Not Evaluated',
-                'is_other' => true,
-            ],
-            [
-                'date' => '2026-03-18',
-                'week' => 'Week 5',
-                'month' => 'March 2026',
-                'semester' => 'Semester 1 - 2026',
-                'year' => '2026',
-                'course_code' => 'CS1101',
-                'course_name' => 'Introduction to Programming',
-                'session_type' => 'Lab Sessions',
-                'rating' => 4.8,
-                'status' => 'Evaluated',
-                'is_other' => false,
-            ],
-            [
-                'date' => '2026-03-12',
-                'week' => 'Week 4',
-                'month' => 'March 2026',
-                'semester' => 'Semester 1 - 2026',
-                'year' => '2026',
-                'course_code' => 'CS2201',
-                'course_name' => 'Data Structures & Algorithms',
-                'session_type' => 'Practicals',
-                'rating' => 4.5,
-                'status' => 'Evaluated',
-                'is_other' => false,
-            ],
-            [
-                'date' => '2026-03-11',
-                'week' => 'Week 4',
-                'month' => 'March 2026',
-                'semester' => 'Semester 1 - 2026',
-                'year' => '2026',
-                'course_code' => 'IS1103',
-                'course_name' => 'Spreadsheet Applications',
-                'session_type' => 'Cover Duty',
-                'rating' => 4.6,
-                'status' => 'Evaluated',
-                'is_other' => true,
-            ],
-            [
-                'date' => '2026-03-05',
-                'week' => 'Week 3',
-                'month' => 'March 2026',
-                'semester' => 'Semester 1 - 2026',
-                'year' => '2026',
-                'course_code' => 'CS3301',
-                'course_name' => 'Software Engineering',
-                'session_type' => 'Tutorials',
-                'rating' => 4.2,
-                'status' => 'Evaluated',
-                'is_other' => false,
-            ],
-            [
-                'date' => '2026-02-26',
-                'week' => 'Week 2',
-                'month' => 'February 2026',
-                'semester' => 'Semester 1 - 2026',
-                'year' => '2026',
-                'course_code' => 'CS1101',
-                'course_name' => 'Introduction to Programming',
-                'session_type' => 'Practicals',
-                'rating' => 4.7,
-                'status' => 'Evaluated',
-                'is_other' => false,
-            ],
-            [
-                'date' => '2026-02-19',
-                'week' => 'Week 1',
-                'month' => 'February 2026',
-                'semester' => 'Semester 1 - 2026',
-                'year' => '2026',
-                'course_code' => 'CS2201',
-                'course_name' => 'Data Structures & Algorithms',
-                'session_type' => 'Practicals',
-                'rating' => 4.5,
-                'status' => 'Evaluated',
-                'is_other' => false,
-            ],
-            [
-                'date' => '2025-11-20',
-                'week' => 'Week 12',
-                'month' => 'November 2025',
-                'semester' => 'Semester 2 - 2025',
-                'year' => '2025',
-                'course_code' => 'CS2201',
-                'course_name' => 'Data Structures & Algorithms',
-                'session_type' => 'Practicals',
-                'rating' => 5.0,
-                'status' => 'Evaluated',
-                'is_other' => false,
-            ],
-        ];
+        // Monthly reports (Phase 9, WorkReportModel): an instructor's tab.
+        // A senior opening this page (the In-Charge) has none. Only the
+        // current term can be written to; a past term's reports are read only.
+        $reports = $term !== null && $academicRank === 'junior'
+            ? (new WorkReportModel())->forInstructor($me, $term) : [];
 
         return $this->render('instructor/workload', [
             'title' => 'My Workload',
-            'css_file' => ['/css/directory.css', '/css/instructor/workload.css', '/css/term_picker.css'],
+            'css_file' => ['/css/directory.css', '/css/instructor/workload.css', '/css/term_picker.css', '/css/work_reports.css'],
             'active' => 'workload',
             'pageTitle' => 'My Workload',
             'assignedCourses' => $courses,
             'duties' => $duties,
-            'evaluationHistory' => $evaluationHistory,
+            // The Monthly reports tab (js/instructor/work_reports.js).
+            'reportData' => [
+                'reports'   => $reports,
+                'canEdit'   => $academicRank === 'junior' && $term !== null && $term['status'] === 'published',
+                'maxItems'  => WorkReportModel::MAX_ITEMS,
+                'maxLength' => WorkReportModel::MAX_LENGTH,
+            ],
             // Leave is for instructors only: the In-Charge (a senior) may open
             // this page, but gets no "Manage leave" link.
             'canTakeLeave' => $academicRank === 'junior',
-            'overview' => $this->overview($me, $term, $courses, $duties, $evaluationHistory),
+            'overview' => $this->overview($me, $term, $courses, $duties, $reports),
             // The term picker and banner (views/components/term_picker.php):
             // published and archived terms only.
             'term'          => $term,
@@ -232,14 +127,14 @@ class WorkloadController extends Controller
      * published: an empty statement).
      *   semester  name, week number, weeks done / total, dates
      *   load      their staffLoad() row: hours and count per type, total, tasks
-     *   courses   per course: role, sessions, per week, so far, semester, latest rating
+     *   courses   per course: role, sessions, per week, so far, semester, latest report
      *   soFar     work done every week, so far / for the semester
      *   duties    how many this semester, how many still to come, their hours
      *   leave     own leave this semester (live)
      *   covering  days covering for colleagues: leave days naming them as
      *             cover, and duties they were swapped onto as cover (live)
      */
-    private function overview(string $me, ?array $term, array $courses, array $duties, array $evaluations): array
+    private function overview(string $me, ?array $term, array $courses, array $duties, array $reports): array
     {
         // No published term: a term of 0 weeks that ended yesterday, so every
         // date check below is simply false.
@@ -262,6 +157,14 @@ class WorkloadController extends Controller
         $inSemester = fn(string $iso) => $iso >= $term['start_date'] && $iso <= $term['term_end'];
         // '09:30' -> 9.5
         $hourOf = fn(string $hhmm) => (int) substr($hhmm, 0, 2) + (int) substr($hhmm, 3, 2) / 60;
+
+        // The term's covers (CoverModel): the sessions that move from someone
+        // on leave to their cover. Counted in the load below, and listed
+        // under their leave ("−4 h") and under Covering for colleagues.
+        $termCourses = $term['id'] === null ? [] : (new CourseWorkloadModel())->courses($term);
+        $covers = $term['id'] === null ? [] : (new CoverModel())->forTerm($term, $termCourses);
+        $h12 = fn($h) => $h > 12 ? $h - 12 : $h;   // 13 -> 1, as the timetable shows it
+        $coverText = fn(array $c) => $c['course'] . ' ' . $c['session'] . ' ' . $h12($c['start_hour']) . '–' . $h12($c['end_hour']) . ' (' . $c['hours'] . ' h)';
 
         // Own leave this semester (live), and the session hours it took out,
         // per course row: a session on a past leave day (overlapping a part-
@@ -300,6 +203,9 @@ class WorkloadController extends Controller
                 'days'     => count($days),
                 'hours'    => $l['time_from'] ? substr($l['time_from'], 0, 5) . ' – ' . substr($l['time_to'], 0, 5) : 'Full day',
                 'covers'   => array_values(array_filter(array_unique(array_column($days, 'cover_code')))),
+                // The course hours that moved to the covers on these days.
+                'moved'    => round(array_sum(array_column(array_filter($covers,
+                    fn($c) => $c['from'] === $me && in_array($c['date'], array_column($days, 'date'), true)), 'hours')), 1),
                 'upcoming' => end($days)['date'] >= $todayIso,
             ];
         }
@@ -312,11 +218,13 @@ class WorkloadController extends Controller
                 if ($d['cover_code'] !== $me || !$inSemester($d['date'])) {
                     continue;
                 }
+                // The sessions of theirs that day that are now mine.
+                $mine = array_filter($covers, fn($c) => $c['to'] === $me && $c['from'] === $l['requester_code'] && $c['date'] === $d['date']);
                 $covering[] = [
                     'date'     => $d['date'],
                     'for_code' => $l['requester_code'],
                     'for_name' => $l['requester_name'],
-                    'what'     => 'Named as cover on their leave',
+                    'what'     => $mine ? implode(', ', array_map($coverText, $mine)) : 'Named as cover (no sessions that day)',
                     'hours'    => $l['time_from'] ? substr($l['time_from'], 0, 5) . ' – ' . substr($l['time_to'], 0, 5) : 'Full day',
                     'upcoming' => $d['date'] >= $todayIso,
                 ];
@@ -342,10 +250,11 @@ class WorkloadController extends Controller
         // Per course row.
         $rows = [];
         foreach ($courses as $i => $c) {
+            // The newest month with a report written for this course.
             $latest = null;
-            foreach ($evaluations as $e) {           // newest first
-                if ($e['course_code'] === $c['code'] && $e['rating'] !== null) {
-                    $latest = ['rating' => (int) round($e['rating']), 'week' => $e['week']];
+            foreach ($reports as $r) {               // newest month first
+                if ($r['course'] === $c['code'] && $r['status'] !== 'none') {
+                    $latest = ['status' => $r['status'], 'month' => $r['month_label']];
                     break;
                 }
             }
@@ -371,8 +280,7 @@ class WorkloadController extends Controller
 
         $weekly = array_filter($rows, fn($r) => $r['weekly'] !== null);
         $load = null;
-        $termCourses = $term['id'] === null ? [] : (new CourseWorkloadModel())->courses($term);
-        foreach (WorkloadRules::staffLoad((new CourseWorkloadModel())->roster(), $termCourses, []) as $l) {
+        foreach (WorkloadRules::staffLoad((new CourseWorkloadModel())->roster(), $termCourses, [], $covers) as $l) {
             if ($l['code'] === $me) {
                 $load = $l;
             }

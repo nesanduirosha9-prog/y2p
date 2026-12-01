@@ -6,7 +6,7 @@ This document answers two questions raised while working on the instructor timet
 
 **Constraint:** StaffSync intentionally uses no external libraries or frameworks — plain PHP, HTML, CSS, JS, SQL, running on XAMPP. Every item below is implementable with plain PHP classes/functions; nothing here requires Composer, an ORM, or a template engine.
 
-This is a **reference/review document only** — nothing in it has been implemented. Pick an item and ask Claude to implement it when ready.
+This is a **reference/review document only** — nothing in it has been implemented. Pick an item to implement when ready.
 
 ---
 

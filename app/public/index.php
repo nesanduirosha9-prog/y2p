@@ -24,6 +24,7 @@ use app\controllers\AuthController;
 use app\controllers\SettingsController;
 use app\controllers\WorkloadController;
 use app\controllers\EvaluationsController;
+use app\controllers\WorkReportsController;
 use app\controllers\TimetableController;
 use app\controllers\MessagesController;
 use app\controllers\NotificationsController;
@@ -366,6 +367,22 @@ $router->get('/evaluations', function (Request $request, Response $response) {
     return (new EvaluationsController())->index($request);
 });
 
+// Monthly work reports (Phase 9 step 4, WorkReportsController): instructors
+// save and submit, a course's lecturer evaluates, Coordinator and In-Charge
+// export. The pages are My Workload, My Courses and Evaluations above.
+$router->put('/reports', function (Request $request, Response $response) {
+    return (new WorkReportsController())->save($request, $response);
+});
+$router->post('/reports/submit', function (Request $request, Response $response) {
+    return (new WorkReportsController())->submit($request, $response);
+});
+$router->post('/reports/{id}/evaluate', function (Request $request, Response $response, array $params) {
+    return (new WorkReportsController())->evaluate($request, $response, $params);
+});
+$router->get('/reports/export', function (Request $request, Response $response) {
+    return (new WorkReportsController())->export($request, $response);
+});
+
 // --- Activity log ----------------------------------------------------------
 // GET /audit    the department-wide log — Coordinator and In-Charge only, and
 //               the two of them do NOT see the same rows (the Coordinator is
@@ -398,6 +415,11 @@ $router->get('/messages', function (Request $request, Response $response) {
 $router->get('/leave', function (Request $request, Response $response) {
     return (new LeaveController())->index($request);
 });
+// Per day of a leave: what needs covering, and which colleagues are free to
+// (Phase 9 step 2). An exact path, so no {id} route can shadow it.
+$router->get('/leave/cover-options', function (Request $request, Response $response) {
+    return (new LeaveController())->coverOptions($request, $response);
+});
 // Leave CRUD — the requester's own requests. JSON only.
 $router->post('/leave', function (Request $request, Response $response) {
     return (new LeaveController())->store($request, $response);
@@ -422,6 +444,15 @@ $router->get('/requests', function (Request $request, Response $response) {
 // preview of what a change does, and the save (JSON).
 $router->get('/calendar', function (Request $request, Response $response) {
     return (new CalendarController())->index($request);
+});
+// New academic year (drafts copied from last year, or pasted from the issued
+// calendar). Exact paths: the router tries them before {term}, so "new-year"
+// is never read as a term id.
+$router->post('/calendar/new-year/preview', function (Request $request, Response $response) {
+    return (new CalendarController())->newYearPreview($request, $response);
+});
+$router->post('/calendar/new-year', function (Request $request, Response $response) {
+    return (new CalendarController())->newYearSave($request, $response);
 });
 $router->post('/calendar/{term}/preview', function (Request $request, Response $response, array $params) {
     return (new CalendarController())->preview($request, $response, $params);

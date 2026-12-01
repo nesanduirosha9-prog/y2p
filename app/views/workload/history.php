@@ -19,6 +19,7 @@
                     <button type="button" class="seg-btn active" data-kind="all">All</button>
                     <button type="button" class="seg-btn" data-kind="duty">Duties</button>
                     <button type="button" class="seg-btn" data-kind="course">Course changes</button>
+                    <button type="button" class="seg-btn" data-kind="cover">Covers</button>
                 </div>
 
                 <div class="wm-filter-group">

@@ -13,7 +13,10 @@
 //   today    server date, splits Upcoming from History
 //   rank     the member's rank — covers share it, and so their badge style
 //   records  the member's leave, each with its per-day covers
-//   covers   who may cover (same rank, active, not the member)
+//   covers   who may cover (same rank, active, not the member); per day the
+//            form asks GET /leave/cover-options who is free (Phase 9 step 2)
+//   calendar the semester's working days (closed days with the reason),
+//            now / dayStart / dayEnd for the hour pickers
 // $tab is the tab to open on (?tab=upcoming|history).
 $panels = [
     'upcoming' => 'Upcoming leave',
@@ -131,12 +134,12 @@ $panels = [
                                 <div class="lv-time-group">
                                     <div class="lv-time-box">
                                         <span class="lv-time-tag">From</span>
-                                        <input type="time" class="lv-time-clean-input" id="lvTimeFrom" value="08:00">
+                                        <select class="lv-time-clean-input" id="lvTimeFrom" aria-label="From"></select>
                                     </div>
                                     <span class="lv-time-divider"><i class="fa-solid fa-arrow-right"></i></span>
                                     <div class="lv-time-box">
                                         <span class="lv-time-tag">To</span>
-                                        <input type="time" class="lv-time-clean-input" id="lvTimeTo" value="12:00">
+                                        <select class="lv-time-clean-input" id="lvTimeTo" aria-label="To"></select>
                                     </div>
                                 </div>
                                 <div class="lv-time-summary-chip" id="lvTimePreviewText">
@@ -159,7 +162,7 @@ $panels = [
                         </button>
                     </div>
                     <p class="lv-field-hint" style="font-size: 11.5px; color: #64748b; margin-top: 3px; margin-bottom: 8px;">
-                        Assign fellow instructors to cover each date of your leave. Every leave day must have an assigned cover instructor before submitting.
+                        Each day shows what you would miss. Only colleagues who are free at those hours can be chosen; the others are greyed out with the reason.
                     </p>
                     <div id="lvPerDayCoverContainer">
                         <div class="lv-no-dates-cover-hint" id="lvNoDatesCoverHint">

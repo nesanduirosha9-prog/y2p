@@ -5,12 +5,21 @@
 // saved until Review (POST /calendar/{term}/preview: what the change does)
 // and Apply (PUT /calendar/{term} with the preview's token). The server
 // checks everything again; the rules that decide what a date means live only
-// in PHP (AcademicCalendar). The only figure worked out here is the teaching
-// week numbers of the rows being edited (counting the Teaching rows).
+// in PHP (AcademicCalendar). The only figures worked out here are for the
+// rows being edited: the teaching week numbers (counting the Teaching rows)
+// and how the rows group into periods.
 //
 // A week row is { kind, name, locked }: its dates come from its place, the
-// start Monday + 7 days per row. A locked row (a week that has passed, in the
+// start Monday + 7 days per row. A locked row (a week that has started, in the
 // current semester) can't change, and nothing can be inserted before it.
+//
+// Drawn, top to bottom:
+//   the strip    one block per week, coloured by kind; click to jump to it
+//   the periods  runs of equal weeks, like the printed calendar ("Teaching ·
+//                Weeks 1–7"), each folding open to its weeks; a period that
+//                has fully passed starts folded
+//   holidays     each with the week it falls in
+//   the save bar only while something is unsaved
 (function () {
     const dataEl = document.getElementById('calData');
     if (!dataEl) return;
@@ -20,14 +29,19 @@
     const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const ICONS = { teaching: 'fa-chalkboard-user', break: 'fa-mug-hot', study_leave: 'fa-book-open', exams: 'fa-pen-to-square', evaluation: 'fa-clipboard-check' };
     // Dates in UTC, so no timezone can move a Monday.
     const parse = iso => { const [y, m, d] = iso.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d)); };
     const iso = dt => dt.toISOString().slice(0, 10);
     const addDays = (s, n) => { const d = parse(s); d.setUTCDate(d.getUTCDate() + n); return iso(d); };
     const short = s => { const d = parse(s); return d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()]; };
+    const dayShort = s => { const d = parse(s); return DAYS[d.getUTCDay()] + ' ' + short(s); };
     const long = s => { const d = parse(s); return DAYS[d.getUTCDay()] + ' ' + d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()] + ' ' + d.getUTCFullYear(); };
+    const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
 
     let start, weeks, holidays, original;
+    let open = new Set();          // the Mondays of the periods shown open
+    let showAll = false;
 
     /** The edited copy, from the server's payload. */
     function load(data) {
@@ -36,6 +50,8 @@
         weeks = data.weeks.map(w => ({ kind: w.kind, name: w.kind === 'teaching' ? '' : (w.name || ''), locked: w.locked }));
         holidays = data.holidays.map(h => ({ date: h.date, name: h.name, locked: h.locked }));
         original = snapshot();
+        // Open: every period with a week still to come; folded: the passed ones.
+        open = new Set(runsOf().filter(r => !r.locked).map(r => r.from));
     }
 
     /** What would be sent: also how "unsaved changes" is told. */
@@ -48,90 +64,236 @@
     }
     const snapshot = () => JSON.stringify(body());
 
+    /** Each row with its dates and teaching number. */
+    function rows() {
+        let n = 0;
+        return weeks.map((w, i) => {
+            const from = addDays(start, i * 7);
+            return { ...w, i, from, fri: addDays(from, 4), to: addDays(from, 6), number: w.kind === 'teaching' ? ++n : null,
+                     today: DATA.today >= from && DATA.today <= addDays(from, 6) };
+        });
+    }
+
+    /** Runs of equal weeks (kind + name): the printed calendar's periods. */
+    function runsOf() {
+        const out = [];
+        rows().forEach(r => {
+            const last = out[out.length - 1];
+            if (last && last.kind === r.kind && last.name === r.name) {
+                last.weeks.push(r);
+            } else {
+                out.push({ kind: r.kind, name: r.name, from: r.from, weeks: [r] });
+            }
+        });
+        out.forEach(run => {
+            run.locked = run.weeks.every(w => w.locked);
+            run.today = run.weeks.some(w => w.today);
+        });
+        return out;
+    }
+
+    function runTitle(run) {
+        if (run.kind === 'teaching') {
+            const a = run.weeks[0].number, b = run.weeks[run.weeks.length - 1].number;
+            return a === b ? 'Teaching · Week ' + a : 'Teaching · Weeks ' + a + '–' + b;
+        }
+        return run.name || DATA.kinds[run.kind];
+    }
+
+    const kindLabel = k => DATA.kinds[k];
+    const holidaysIn = (from, to) => holidays.filter(h => h.date >= from && h.date <= to);
+
     // ---- drawing ------------------------------------------------------------
 
     function render() {
         const editable = DATA.editable;
+        const all = rows();
+        const runs = runsOf();
         const lastLocked = weeks.reduce((n, w, i) => (w.locked ? i : n), -1);
-        let number = 0;
+        const t = DATA.term;
 
-        el('calWeeks').innerHTML = weeks.map((w, i) => {
-            const monday = addDays(start, i * 7);
-            const friday = addDays(monday, 4);
-            const sunday = addDays(monday, 6);
-            const n = w.kind === 'teaching' ? ++number : null;
-            const hol = holidays.filter(h => h.date >= monday && h.date <= sunday);
-            const off = !editable || w.locked;
-            const kinds = Object.entries(DATA.kinds).map(([k, label]) =>
-                `<option value="${k}"${k === w.kind ? ' selected' : ''}>${esc(label)}</option>`).join('');
-            return `<tr class="cal-week is-${w.kind}${w.locked ? ' is-locked' : ''}" data-i="${i}">
-                <td>
-                    <span class="cal-dates">${esc(short(monday) + ' – ' + short(friday))}</span>
-                    ${hol.map(h => `<span class="cal-hol-chip" title="${esc(h.name)}"><i class="fa-solid fa-star"></i> ${esc(short(h.date))}</span>`).join('')}
-                    ${w.locked ? '<span class="cal-lock" title="This week has passed: it can\'t change"><i class="fa-solid fa-lock"></i></span>' : ''}
-                </td>
-                <td><select class="wm-select cal-kind" data-i="${i}" ${off ? 'disabled' : ''} aria-label="What the week of ${esc(short(monday))} is">${kinds}</select></td>
-                <td>${w.kind === 'teaching' ? '<span class="cal-muted">—</span>'
-                    : `<input type="text" class="wm-select cal-name" data-i="${i}" maxlength="80" value="${esc(w.name)}" placeholder="${esc(DATA.kinds[w.kind])}" ${off ? 'disabled' : ''} aria-label="Name of the week of ${esc(short(monday))}">`}</td>
-                <td class="num">${n === null ? '' : `<strong>Week ${n}</strong>`}</td>
-                <td class="num cal-row-actions">${off ? '' : `
-                    ${i > lastLocked ? `<button type="button" class="icon-btn" data-insert="${i}" title="Insert a week before this one (a closure: the later weeks move one week on)"><i class="fa-solid fa-arrow-turn-down fa-rotate-180"></i></button>` : ''}
-                    <button type="button" class="icon-btn" data-remove="${i}" title="Remove this week (the later weeks move back)"><i class="fa-solid fa-trash-can"></i></button>`}</td>
-            </tr>`;
+        // -- the semester at a glance
+        const statusPill = { published: ['Current', 'is-current'], archived: ['Archived', 'is-archived'], draft: ['Draft', 'is-draft'], pending_approval: ['Waiting for approval', 'is-draft'] }[t.status] || [t.status, ''];
+        el('calTitle').innerHTML = `${esc(t.label)} <span class="cal-status ${statusPill[1]}">${esc(statusPill[0])}</span>`;
+        const nowRow = all.find(r => r.today);
+        el('calSubtitle').innerHTML = nowRow
+            ? `This week (${esc(short(nowRow.from))} – ${esc(short(nowRow.fri))}) is <strong>${esc(nowRow.number ? 'teaching week ' + nowRow.number : (nowRow.name || kindLabel(nowRow.kind)))}</strong>.`
+            : (DATA.today < start ? 'Starts ' + esc(long(start)) + '.' : 'This semester is over.');
+        const last = DATA.lastChange;
+        el('calStats').innerHTML = `
+            <div class="cal-stat"><i class="fa-solid fa-chalkboard-user"></i><div><span>Teaching weeks</span><strong>${t.weeks}</strong></div></div>
+            <div class="cal-stat"><i class="fa-solid fa-flag-checkered"></i><div><span>Teaching ends</span><strong>${esc(dayShort(t.end))}</strong></div></div>
+            <div class="cal-stat"><i class="fa-solid fa-door-closed"></i><div><span>Semester ends</span><strong>${esc(dayShort(t.term_end))}</strong><small>after exams &amp; evaluation</small></div></div>
+            <div class="cal-stat cal-stat--quiet"><i class="fa-regular fa-clock"></i><div><span>Last changed</span><strong>${last ? esc(last.by) + ' · ' + esc(short(last.at.slice(0, 10))) : 'Printed calendar'}</strong>${last ? `<small>${esc(last.name)}</small>` : ''}</div></div>`;
+
+        // The strip, and a month label over the first week of each month.
+        el('calStrip').innerHTML = all.map(r => {
+            const hol = holidaysIn(r.from, r.to);
+            const what = r.number ? 'Week ' + r.number : (r.name || kindLabel(r.kind));
+            return `<button type="button" class="cal-cell is-${r.kind}${r.today ? ' is-today' : ''}${r.locked ? ' is-past' : ''}" data-jump="${r.i}"
+                        title="${esc(short(r.from) + ' – ' + short(r.fri) + ': ' + what + (hol.length ? ' · ' + hol.map(h => h.name).join(', ') : ''))}">
+                        ${r.number ? `<span>${r.number}</span>` : `<i class="fa-solid ${ICONS[r.kind]}"></i>`}${hol.length ? '<i class="cal-cell-dot"></i>' : ''}
+                    </button>`;
+        }).join('');
+        let month = '';
+        el('calMonths').innerHTML = all.map(r => {
+            const m = MONTHS[parse(r.from).getUTCMonth()];
+            const label = m !== month ? m : '';
+            month = m;
+            return `<span>${label}</span>`;
+        }).join('');
+        el('calLegend').innerHTML = Object.keys(DATA.kinds).map(k =>
+            `<span class="cal-key is-${k}"><i></i>${esc(kindLabel(k))}</span>`).join('')
+            + '<span class="cal-key is-holiday"><i></i>Holiday</span><span class="cal-key is-today"><i></i>This week</span>';
+
+        // -- the periods, each with its weeks
+        el('calWeeks').innerHTML = runs.map(run => {
+            const isOpen = showAll || open.has(run.from);
+            const first = run.weeks[0], lastW = run.weeks[run.weeks.length - 1];
+            const hol = holidaysIn(first.from, lastW.to);
+            return `<div class="cal-run is-${run.kind}${isOpen ? ' is-open' : ''}${run.today ? ' has-today' : ''}">
+                <button type="button" class="cal-run-head" data-toggle="${esc(run.from)}" aria-expanded="${isOpen}">
+                    <i class="fa-solid fa-chevron-right cal-chev"></i>
+                    <span class="cal-run-icon"><i class="fa-solid ${ICONS[run.kind]}"></i></span>
+                    <span class="cal-run-title">${esc(runTitle(run))}</span>
+                    <span class="cal-run-dates">${esc(short(first.from) + ' – ' + short(lastW.fri))}</span>
+                    <span class="cal-run-meta">
+                        ${run.today ? '<span class="cal-tag is-today">This week</span>' : ''}
+                        ${hol.length ? `<span class="cal-tag is-holiday"><i class="fa-solid fa-star"></i> ${hol.length}</span>` : ''}
+                        <span class="cal-tag">${plural(run.weeks.length, 'week')}</span>
+                        ${run.locked ? '<span class="cal-tag is-past"><i class="fa-solid fa-lock"></i> Passed</span>' : ''}
+                    </span>
+                </button>
+                ${isOpen ? `<div class="cal-run-body">${nameBar(run, editable)}${run.weeks.map(r => weekRow(r, editable, lastLocked)).join('')}</div>` : ''}
+            </div>`;
         }).join('');
 
-        el('calHolidays').innerHTML = holidays.length ? holidays.map((h, i) => `<tr>
-                <td>${esc(long(h.date))}${h.locked ? ' <span class="cal-lock" title="Passed: it can\'t change"><i class="fa-solid fa-lock"></i></span>' : ''}</td>
-                <td>${esc(h.name)}</td>
-                <td class="num">${!editable || h.locked ? '' : `<button type="button" class="icon-btn" data-unholiday="${i}" title="Remove this holiday"><i class="fa-solid fa-trash-can"></i></button>`}</td>
-            </tr>`).join('')
-            : '<tr><td colspan="3" class="dir-empty">No holidays in this semester.</td></tr>';
-
-        // The saved figures (the server's); edits show theirs in Review.
-        const t = DATA.term;
-        const last = DATA.lastChange;
-        el('calSummary').innerHTML = `
-            <div class="cal-stat"><span>Teaching weeks</span><strong>${t.weeks}</strong></div>
-            <div class="cal-stat"><span>Teaching ends</span><strong>${esc(long(t.end))}</strong></div>
-            <div class="cal-stat"><span>Semester ends</span><strong>${esc(long(t.term_end))}</strong><small>after the exams and project evaluation</small></div>
-            <p class="cal-last">${last ? 'Last changed by ' + esc(last.name) + ' on ' + esc(long(last.at.slice(0, 10))) : 'As on the printed Academic Calendar'}</p>`;
+        // -- holidays, each with the week it falls in
+        el('calHolidayCount').textContent = holidays.length || '';
+        el('calHolidays').innerHTML = holidays.length ? holidays.map((h, i) => {
+            const r = all.find(x => h.date >= x.from && h.date <= x.to);
+            const where = r ? (r.number ? 'Week ' + r.number : (r.name || kindLabel(r.kind))) : 'outside the weeks';
+            const d = parse(h.date);
+            return `<li class="cal-hol${h.locked ? ' is-past' : ''}">
+                <span class="cal-hol-date"><b>${d.getUTCDate()}</b><small>${MONTHS[d.getUTCMonth()]}</small></span>
+                <span class="cal-hol-text"><strong>${esc(h.name)}</strong><small>${DAYS[d.getUTCDay()]} · ${esc(where)}</small></span>
+                ${!editable || h.locked
+                    ? (h.locked ? '<span class="cal-lock" title="Passed: it can\'t change"><i class="fa-solid fa-lock"></i></span>' : '')
+                    : `<button type="button" class="icon-btn" data-unholiday="${i}" title="Remove this holiday" aria-label="Remove ${esc(h.name)}"><i class="fa-solid fa-xmark"></i></button>`}
+            </li>`;
+        }).join('') : '<li class="cal-hol-empty">No holidays in this semester.</li>';
 
         el('calStartWrap').hidden = !DATA.canMoveStart;
         el('calStart').value = start;
-        el('calAddWeek').hidden = !editable;
+        el('calExpandAll').textContent = showAll ? 'Fold passed weeks' : 'Show all weeks';
+        el('calWeeksFoot').hidden = !editable;
         el('calAddHoliday').hidden = !editable;
-        el('calActions').hidden = !editable;
-        const dirty = snapshot() !== original;
-        el('calDirty').hidden = !dirty;
-        el('calUndo').disabled = !dirty;
-        el('calReview').disabled = !dirty;
+        markDirty();
+    }
+
+    function weekRow(r, editable, lastLocked) {
+        const off = !editable || r.locked;
+        const hol = holidaysIn(r.from, r.to);
+        const kinds = Object.entries(DATA.kinds).map(([k, label]) =>
+            `<option value="${k}"${k === r.kind ? ' selected' : ''}>${esc(label)}</option>`).join('');
+        return `<div class="cal-week is-${r.kind}${r.locked ? ' is-locked' : ''}${r.today ? ' is-today' : ''}" id="calWeek${r.i}">
+            <div class="cal-week-when">
+                <strong>${esc(short(r.from) + ' – ' + short(r.fri))}</strong>
+                <small>${r.number ? 'Week ' + r.number : '&nbsp;'}${r.today ? ' · <b>this week</b>' : ''}</small>
+            </div>
+            <div class="cal-week-what">
+                <select class="wm-select cal-kind" data-i="${r.i}" ${off ? 'disabled' : ''} aria-label="What the week of ${esc(short(r.from))} is">${kinds}</select>
+            </div>
+            <div class="cal-week-hol">${hol.map(h => `<span class="cal-hol-chip" title="${esc(h.name)}"><i class="fa-solid fa-star"></i> ${esc(dayShort(h.date))}</span>`).join('')}</div>
+            <div class="cal-week-actions">${r.locked ? '<span class="cal-lock" title="This week has started: it can\'t change"><i class="fa-solid fa-lock"></i></span>' : off ? '' : `
+                ${r.i > lastLocked ? `<button type="button" class="icon-btn" data-insert="${r.i}" title="Insert a week before this one (a closure: the later weeks move one week on)" aria-label="Insert a week before ${esc(short(r.from))}"><i class="fa-regular fa-calendar-plus"></i></button>` : ''}
+                <button type="button" class="icon-btn" data-remove="${r.i}" title="Remove this week (the later weeks move back)" aria-label="Remove the week of ${esc(short(r.from))}"><i class="fa-solid fa-trash-can"></i></button>`}</div>
+        </div>`;
+    }
+
+    /**
+     * A named period (anything but teaching): its name, once, at the top of
+     * its weeks. It names every week of the period (the printed calendar's
+     * row text, e.g. "Christmas & New Year Vacation").
+     */
+    function nameBar(run, editable) {
+        if (run.kind === 'teaching') return '';
+        const off = !editable || run.locked;
+        const idx = run.weeks.map(w => w.i).join(',');
+        return `<div class="cal-namebar">
+            <label for="calName${run.weeks[0].i}"><i class="fa-solid fa-tag"></i> Name on the calendar</label>
+            <input type="text" id="calName${run.weeks[0].i}" class="wm-select cal-name" data-weeks="${idx}" maxlength="80"
+                   value="${esc(run.name)}" placeholder="${esc(kindLabel(run.kind))}" ${off ? 'disabled' : ''}>
+        </div>`;
+    }
+
+    /** The save bar: shown only while the copy differs from what was loaded. */
+    function markDirty() {
+        const now = JSON.parse(snapshot()), was = JSON.parse(original);
+        const changedWeeks = Math.max(now.weeks.length, was.weeks.length) === 0 ? 0
+            : Array.from({ length: Math.max(now.weeks.length, was.weeks.length) }, (_, i) =>
+                JSON.stringify(now.weeks[i]) !== JSON.stringify(was.weeks[i])).filter(Boolean).length;
+        const hNow = new Set(now.holidays.map(h => h.date + h.name)), hWas = new Set(was.holidays.map(h => h.date + h.name));
+        const changedHol = [...hNow].filter(x => !hWas.has(x)).length + [...hWas].filter(x => !hNow.has(x)).length;
+        const dirty = changedWeeks + changedHol > 0 || now.start_date !== was.start_date;
+        el('calSavebar').hidden = !DATA.editable || !dirty;
+        const parts = [];
+        if (now.start_date !== was.start_date) parts.push('a new start');
+        // An inserted or removed week moves every later one: say that, not "N weeks changed".
+        const grown = now.weeks.length - was.weeks.length;
+        if (grown) parts.push((grown > 0 ? '+' : '−') + plural(Math.abs(grown), 'week') + ' (' + now.weeks.length + ' instead of ' + was.weeks.length + ')');
+        else if (changedWeeks) parts.push(plural(changedWeeks, 'week') + ' changed');
+        if (changedHol) parts.push(plural(changedHol, 'holiday change'));
+        el('calDirtyText').textContent = 'Unsaved: ' + (parts.join(', ') || 'changes');
     }
 
     // ---- editing --------------------------------------------------------------
 
     el('calWeeks').addEventListener('change', e => {
+        if (!e.target.classList.contains('cal-kind')) return;
         const i = Number(e.target.dataset.i);
-        if (e.target.classList.contains('cal-kind')) {
-            weeks[i].kind = e.target.value;
-            if (weeks[i].kind === 'teaching') weeks[i].name = '';
-            render();
-        }
+        weeks[i].kind = e.target.value;
+        weeks[i].name = '';                       // a new kind: its own (unnamed) period until named
+        keepOpen(i);
+        render();
     });
     el('calWeeks').addEventListener('input', e => {
-        if (e.target.classList.contains('cal-name')) {
-            weeks[Number(e.target.dataset.i)].name = e.target.value;
-            const dirty = snapshot() !== original;
-            el('calDirty').hidden = !dirty; el('calUndo').disabled = !dirty; el('calReview').disabled = !dirty;
-        }
+        if (!e.target.classList.contains('cal-name')) return;
+        e.target.dataset.weeks.split(',').forEach(i => { weeks[Number(i)].name = e.target.value; });
+        // The period's title follows while typing; no redraw, so the field keeps its focus.
+        const title = e.target.closest('.cal-run').querySelector('.cal-run-title');
+        if (title) title.textContent = e.target.value.trim() || DATA.kinds[weeks[Number(e.target.dataset.weeks.split(',')[0])].kind];
+        markDirty();
+    });
+    el('calWeeks').addEventListener('focusout', e => {
+        // A renamed week may join or leave a period: regroup once typing is done.
+        // (Not when focus moves to a button in the list: its click redraws, and
+        // redrawing first would swallow that click.)
+        if (!e.target.classList.contains('cal-name')) return;
+        if (e.relatedTarget && e.relatedTarget.closest && e.relatedTarget.closest('#calWeeks button')) return;
+        keepOpen(Number(e.target.dataset.weeks.split(',')[0]));
+        render();
     });
     el('calWeeks').addEventListener('click', e => {
+        const tog = e.target.closest('[data-toggle]');
         const ins = e.target.closest('[data-insert]');
         const rem = e.target.closest('[data-remove]');
+        if (tog) {
+            const key = tog.dataset.toggle;
+            open.has(key) ? open.delete(key) : open.add(key);
+            showAll = false;
+            render();
+            return;
+        }
         if (ins) {
-            weeks.splice(Number(ins.dataset.insert), 0, { kind: 'break', name: 'Closure', locked: false });
+            const i = Number(ins.dataset.insert);
+            weeks.splice(i, 0, { kind: 'break', name: 'Closure', locked: false });
+            keepOpen(i);
         } else if (rem) {
             if (weeks.length === 1) return;
-            weeks.splice(Number(rem.dataset.remove), 1);
+            const i = Number(rem.dataset.remove);
+            weeks.splice(i, 1);
+            keepOpen(Math.min(i, weeks.length - 1));
         } else {
             return;
         }
@@ -140,9 +302,31 @@
         holidays = holidays.filter(h => h.locked || h.date <= lastSunday);
         render();
     });
+    /** After an edit, the period holding week $i stays open (its key may have changed). */
+    function keepOpen(i) {
+        const run = runsOf().find(r => r.weeks.some(w => w.i === i));
+        if (run) open.add(run.from);
+    }
+
+    el('calStrip').addEventListener('click', e => {
+        const b = e.target.closest('[data-jump]');
+        if (!b) return;
+        const i = Number(b.dataset.jump);
+        keepOpen(i);
+        render();
+        const row = el('calWeek' + i);
+        if (row) {
+            row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            row.classList.add('is-flash');
+            setTimeout(() => row.classList.remove('is-flash'), 1400);
+        }
+    });
+    el('calExpandAll').addEventListener('click', () => { showAll = !showAll; render(); });
+
     el('calAddWeek').addEventListener('click', () => {
         if (weeks.length >= DATA.maxWeeks) { ttToast.warning('A semester can have at most ' + DATA.maxWeeks + ' weeks.'); return; }
         weeks.push({ kind: 'break', name: '', locked: false });
+        keepOpen(weeks.length - 1);
         render();
     });
     el('calStart').addEventListener('change', e => {
@@ -151,6 +335,7 @@
         const shift = Math.round((parse(v) - parse(start)) / 86400000);
         start = v;
         holidays = holidays.map(h => ({ ...h, date: addDays(h.date, shift) }));   // the holidays move with the weeks
+        open = new Set([...open].map(k => addDays(k, shift)));
         render();
     });
 
@@ -197,28 +382,30 @@
     let token = null;
     const url = () => '/calendar/' + encodeURIComponent(DATA.term.id);
 
-    function list(title, rows, line) {
+    function list(icon, title, rows, line) {
         if (!rows.length) return '';
-        return `<h4 class="cal-prev-head">${esc(title)} <span class="cal-count">${rows.length}</span></h4>
-            <ul class="cal-prev-list">${rows.map(r => `<li>${line(r)}</li>`).join('')}</ul>`;
+        return `<div class="cal-prev-block">
+            <h4 class="cal-prev-head"><i class="fa-solid ${icon}"></i> ${esc(title)} <span class="cal-count">${rows.length}</span></h4>
+            <ul class="cal-prev-list">${rows.map(r => `<li>${line(r)}</li>`).join('')}</ul></div>`;
     }
 
     function showPreview(p) {
-        const changed = (a, b) => a === b ? esc(long(b)) : `<s>${esc(long(a))}</s> → <strong>${esc(long(b))}</strong>`;
+        const fig = (label, a, b, fmt) => `<div class="cal-prev-fig${a !== b ? ' is-changed' : ''}"><span>${label}</span>
+            <strong>${a === b ? esc(fmt(b)) : `<s>${esc(fmt(a))}</s> <i class="fa-solid fa-arrow-right"></i> ${esc(fmt(b))}`}</strong></div>`;
         const booked = p.duties.length + p.requests.length + p.leave.length;
         el('calPreview').innerHTML = `
             <div class="cal-prev-figures">
-                <p><span>Teaching weeks</span> ${p.old_weeks === p.teaching_weeks ? p.teaching_weeks : `<s>${p.old_weeks}</s> → <strong>${p.teaching_weeks}</strong>`}</p>
-                <p><span>Teaching ends</span> ${changed(p.old_teaching_end, p.teaching_end)}</p>
-                <p><span>Semester ends</span> ${changed(p.old_term_end, p.term_end)}</p>
+                ${fig('Teaching weeks', p.old_weeks, p.teaching_weeks, String)}
+                ${fig('Teaching ends', p.old_teaching_end, p.teaching_end, dayShort)}
+                ${fig('Semester ends', p.old_term_end, p.term_end, dayShort)}
             </div>
-            ${p.hours_note ? `<p class="cal-prev-warn"><i class="fa-solid fa-triangle-exclamation"></i> ${esc(p.hours_note)}</p>` : ''}
-            ${booked ? `<p class="cal-prev-warn"><i class="fa-solid fa-triangle-exclamation"></i> Applying this cancels what is booked on days that are no longer working days, and tells everyone affected:</p>`
-                : '<p class="cal-prev-ok"><i class="fa-solid fa-circle-check"></i> Nothing already booked is affected.</p>'}
-            ${list('Duties cancelled', p.duties, d => `<strong>${esc(d.title)}</strong> (${esc(d.course)}) · ${esc(long(d.date))}${d.people.length ? ' · ' + esc(d.people.join(', ')) : ''}<small>${esc(d.why)}</small>`)}
-            ${list('Duty request dates removed', p.requests, r => `<strong>${esc(r.title)}</strong> · ${esc(long(r.date))}${r.all ? ' · <em>the request is cancelled (no date left)</em>' : ''}<small>${esc(r.why)}</small>`)}
-            ${list('Leave days removed', p.leave, l => `<strong>${esc(l.requester_name)}</strong> · ${esc(long(l.date))} · cover ${esc(l.cover)}<small>${esc(l.why)}</small>`)}
-            <p class="cal-prev-note">Everyone in academic staff is told that the calendar changed.</p>`;
+            ${p.hours_note ? `<p class="cal-prev-note is-warn"><i class="fa-solid fa-scale-unbalanced"></i> ${esc(p.hours_note)}</p>` : ''}
+            ${booked ? `<p class="cal-prev-note is-warn"><i class="fa-solid fa-triangle-exclamation"></i> Applying this cancels ${plural(booked, 'booking')} on days that are no longer working days, and tells everyone affected.</p>`
+                : '<p class="cal-prev-note is-ok"><i class="fa-solid fa-circle-check"></i> Nothing already booked is affected.</p>'}
+            ${list('fa-user-clock', 'Duties cancelled', p.duties, d => `<strong>${esc(d.title)}</strong> <span>${esc(d.course)} · ${esc(long(d.date))}${d.people.length ? ' · ' + esc(d.people.join(', ')) : ''}</span><small>${esc(d.why)}</small>`)}
+            ${list('fa-inbox', 'Duty request dates removed', p.requests, r => `<strong>${esc(r.title)}</strong> <span>${esc(long(r.date))}${r.all ? ' · <em>the request is cancelled (no date left)</em>' : ''}</span><small>${esc(r.why)}</small>`)}
+            ${list('fa-calendar-minus', 'Leave days removed', p.leave, l => `<strong>${esc(l.requester_name)}</strong> <span>${esc(long(l.date))} · cover ${esc(l.cover)}</span><small>${esc(l.why)}</small>`)}
+            <p class="cal-prev-note"><i class="fa-regular fa-bell"></i> All academic staff are told that the calendar changed.</p>`;
         token = p.token;
         el('calDrawer').hidden = false;
     }
@@ -242,7 +429,7 @@
             render();
             const a = data.applied;
             const n = a.duties.length + a.requests.length + a.leave.length;
-            ttToast('Calendar saved' + (n ? ': ' + n + ' booking' + (n === 1 ? '' : 's') + ' cancelled, and the people told.' : '.'));
+            ttToast('Calendar saved' + (n ? ': ' + plural(n, 'booking') + ' cancelled, and the people told.' : '.'));
         });
     });
 

@@ -8,6 +8,7 @@ use app\core\Request;
 use app\core\Response;
 use app\models\AllocationWriter;
 use app\models\CourseWorkloadModel;
+use app\models\CoverModel;
 use app\models\WorkloadRules;
 use app\services\AllocationSuggester;
 
@@ -90,7 +91,7 @@ class AllocationsController extends Controller
 
         $model   = new CourseWorkloadModel();
         $courses = $model->courses($term);
-        $load    = WorkloadRules::staffLoad($model->roster(), $courses, []);
+        $load    = WorkloadRules::staffLoad($model->roster(), $courses, [], (new CoverModel())->forTerm($term, $courses));
 
         $row = $this->findRow($courses, $course);
         if ($row === null) {
@@ -175,7 +176,7 @@ class AllocationsController extends Controller
 
         $model   = new CourseWorkloadModel();
         $courses = $model->courses($term);
-        $load    = WorkloadRules::staffLoad($model->roster(), $courses, []);
+        $load    = WorkloadRules::staffLoad($model->roster(), $courses, [], (new CoverModel())->forTerm($term, $courses));
 
         $row = $this->findRow($courses, $course);
         if ($row === null) {
@@ -490,8 +491,10 @@ class AllocationsController extends Controller
         if ($term === null) {
             return;
         }
-        $model = new CourseWorkloadModel();
-        $response->json(['success' => true] + AllocationSuggester::plan($model->roster(), $model->courses($term)));
+        $model   = new CourseWorkloadModel();
+        $courses = $model->courses($term);
+        $covers  = (new CoverModel())->forTerm($term, $courses);   // the loads the page shows
+        $response->json(['success' => true] + AllocationSuggester::plan($model->roster(), $courses, $covers));
     }
 
     /** POST /workload/staff/{code}/pause: no new allocations or duties for this person for now. */
@@ -564,7 +567,7 @@ class AllocationsController extends Controller
         try {
             $model   = new CourseWorkloadModel();
             $courses = $model->courses($term);
-            return ['courses' => $courses, 'state' => WorkloadRules::matrixState($model->roster(), $courses)];
+            return ['courses' => $courses, 'state' => WorkloadRules::matrixState($model->roster(), $courses, (new CoverModel())->forTerm($term, $courses))];
         } catch (\Throwable $e) {
             error_log('matrix state after a saved change: ' . $e->getMessage());
             return null;

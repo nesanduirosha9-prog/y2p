@@ -5,6 +5,7 @@ namespace app\services;
 use app\models\AcademicCalendar;
 use app\models\AvailabilityModel;
 use app\models\CourseWorkloadModel;
+use app\models\CoverModel;
 use app\models\WorkloadRules;
 use app\models\DutyModel;
 use app\models\TermModel;
@@ -41,6 +42,7 @@ class DutyAllocator
     private array $duties = [];       // id => duty (DutyModel shape)
     private array $hours = [];        // code => weekly course hours
     private ?array $term;             // whose academic calendar says which days teach (null: every weekday)
+    private array $covers = [];      // CoverModel::forTerm() items: sessions someone covers on a date
 
     /**
      * $term: the term whose academic calendar decides the days (AcademicCalendar).
@@ -48,10 +50,13 @@ class DutyAllocator
      * a holiday) no session runs, so the timetable makes nobody busy; and a
      * duty can't be held on a day nobody works. Null keeps the old rule:
      * every weekday teaches.
+     * $covers: the term's cover items (CoverModel::forTerm()). Someone
+     * covering a colleague's session is busy at that date and time.
      */
-    public function __construct(array $roster, array $availability, array $leave, array $duties, array $load, ?array $term = null)
+    public function __construct(array $roster, array $availability, array $leave, array $duties, array $load, ?array $term = null, array $covers = [])
     {
         $this->term = $term;
+        $this->covers = $covers;
         foreach ($roster as $s) {
             $this->staff[$s['code']] = $s;
         }
@@ -86,6 +91,7 @@ class DutyAllocator
         $friday = (new \DateTimeImmutable(self::weekOf($to)))->modify('+4 days')->format('Y-m-d');
 
         $availability = new AvailabilityModel();
+        $covers       = $term === null ? [] : (new CoverModel())->forTerm($term, $courses);
 
         return new self(
             $roster,
@@ -93,8 +99,10 @@ class DutyAllocator
             $availability->leaveBetween($monday, $friday),
             (new DutyModel())->between($monday, $friday),
             // Course hours only: the fairness rule counts duties itself.
-            WorkloadRules::staffLoad($roster, $courses, []),
-            $term
+            // Covers count (Phase 9), as on the matrix.
+            WorkloadRules::staffLoad($roster, $courses, [], $covers),
+            $term,
+            $covers
         );
     }
 
@@ -196,6 +204,27 @@ class DutyAllocator
         return $n;
     }
 
+    /**
+     * Whose session $code covers on $iso during any of $slots (the code of
+     * the colleague on leave), or null. Covering makes them busy then
+     * (Phase 9), like their own sessions.
+     */
+    public function coveringOn(string $code, string $iso, array $slots): ?string
+    {
+        foreach ($this->covers as $c) {
+            if ($c['to'] !== $code || $c['date'] !== $iso) {
+                continue;
+            }
+            foreach ($slots as $slot) {
+                $hour = DutyModel::SLOT_HOURS[$slot] ?? null;
+                if ($hour !== null && $hour >= $c['start_hour'] && $hour < $c['end_hour']) {
+                    return $c['from'];
+                }
+            }
+        }
+        return null;
+    }
+
     /** The cover $code named on their leave for $iso, or null. */
     public function coverFor(string $code, string $iso): ?string
     {
@@ -233,6 +262,10 @@ class DutyAllocator
         }
         if ($day !== null && $this->teaches($duty['date']) && !$this->freeForAll($code, $day, $duty['slots'])) {
             $out[] = 'Not free for every slot';
+        }
+        $covering = $this->coveringOn($code, $duty['date'], $duty['slots']);
+        if ($covering !== null) {
+            $out[] = "Covering $covering's session";
         }
         if ($this->clashesOn($code, $duty['date'], $duty['slots'], $duty['id'])) {
             $out[] = 'Already booked that day';
@@ -304,6 +337,8 @@ class DutyAllocator
                 $out[$code] = $this->leaveReason($code, $duty['date']);
             } elseif ($day !== null && $this->teaches($duty['date']) && !$this->freeForAll($code, $day, $duty['slots'])) {
                 $out[$code] = 'not free for every slot';
+            } elseif (($covering = $this->coveringOn($code, $duty['date'], $duty['slots'])) !== null) {
+                $out[$code] = "covering $covering's session";
             } elseif ($s && !$s['active']) {
                 $out[$code] = 'inactive';
             } elseif ($s && $s['paused']) {

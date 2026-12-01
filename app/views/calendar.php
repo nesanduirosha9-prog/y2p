@@ -14,69 +14,94 @@
 // (the teaching weeks, so the semester hours; the duties, request dates and
 // leave days it cancels), then Apply saves it.
 //
-// $calendarData: CalendarController::payload(), drawn by js/academic_calendar.js.
+// The page, top to bottom (all drawn by js/academic_calendar.js from
+// $calendarData, CalendarController::payload()):
+//   the semester at a glance  its figures, a strip of every week coloured by
+//                             kind (click a week to jump to it), the legend
+//   Weeks                     grouped into periods like the printed calendar;
+//                             a period that has fully passed starts folded
+//   Holidays                  each with the week it falls in
+//   the save bar              only while there are unsaved changes
+//
+// "New academic year" (top right, js/academic_year_new.js): the next year's
+// semesters as drafts, copied from last year or pasted from the issued
+// calendar; a preview first, then Save as drafts. Shown even when no
+// semester is published yet, so a new installation can start here.
 $termBase = '/calendar';
 $termTab = null;
 $termDraftEditable = true;
 ?>
 
 <div class="cal-page" id="calPage">
-    <?php require __DIR__ . '/components/term_picker.php'; ?>
+    <div class="cal-topbar">
+        <?php require __DIR__ . '/components/term_picker.php'; ?>
+        <button type="button" class="btn-secondary cal-newyear-btn" id="nyOpen">
+            <i class="fa-solid fa-calendar-plus"></i> New academic year
+        </button>
+    </div>
 
     <?php if ($calendarData !== null): ?>
-    <div class="cal-summary" id="calSummary" aria-live="polite"></div>
+    <section class="cal-hero" aria-label="The semester at a glance">
+        <div class="cal-hero-top">
+            <div class="cal-hero-title">
+                <h2 id="calTitle"></h2>
+                <p id="calSubtitle"></p>
+            </div>
+            <div class="cal-stats" id="calStats"></div>
+        </div>
+        <div class="cal-strip-wrap">
+            <div class="cal-months" id="calMonths" aria-hidden="true"></div>
+            <div class="cal-strip" id="calStrip"></div>
+        </div>
+        <div class="cal-legend" id="calLegend"></div>
+    </section>
 
     <div class="cal-grid">
-        <section class="cal-card">
+        <section class="cal-card" aria-labelledby="calWeeksTitle">
             <div class="cal-card-head">
                 <div>
-                    <h2>Weeks</h2>
-                    <p class="cal-hint">One row per week, Monday to Sunday. Teaching weeks are numbered; the semester hours count them.</p>
+                    <h3 id="calWeeksTitle">Weeks</h3>
+                    <p class="cal-hint">Monday to Sunday. Teaching weeks are numbered, and the semester hours count them.</p>
                 </div>
-                <div class="cal-start" id="calStartWrap" hidden>
-                    <label for="calStart">Starts on (a Monday)</label>
-                    <input type="date" id="calStart" class="wm-select">
+                <div class="cal-card-tools">
+                    <label class="cal-start" id="calStartWrap" hidden>
+                        <span>Starts on</span>
+                        <input type="date" id="calStart" class="wm-select" min="2000-01-03" step="7">
+                    </label>
+                    <button type="button" class="cal-link-btn" id="calExpandAll">Show all weeks</button>
                 </div>
             </div>
-            <div class="dir-scroll">
-                <table class="dir-table cal-weeks">
-                    <thead>
-                        <tr><th>Week of</th><th>What it is</th><th>Name</th><th class="num">Teaching week</th><th class="num"><span class="sr-only">Actions</span></th></tr>
-                    </thead>
-                    <tbody id="calWeeks"></tbody>
-                </table>
-            </div>
-            <div class="cal-card-foot">
+            <div class="cal-runs" id="calWeeks"></div>
+            <div class="cal-card-foot" id="calWeeksFoot">
                 <button type="button" class="btn-secondary-sm" id="calAddWeek"><i class="fa-solid fa-plus"></i> Add a week at the end</button>
+                <span class="cal-hint">To record a closure, use <i class="fa-regular fa-calendar-plus"></i> on the week it starts: the later weeks move one week on.</span>
             </div>
         </section>
 
-        <section class="cal-card">
+        <section class="cal-card cal-card--holidays" aria-labelledby="calHolidaysTitle">
             <div class="cal-card-head">
                 <div>
-                    <h2>Holidays</h2>
-                    <p class="cal-hint">Single days off (a Poya day, Christmas Day). Nobody works then: no sessions, duties or leave.</p>
+                    <h3 id="calHolidaysTitle">Holidays <span class="cal-count-pill" id="calHolidayCount"></span></h3>
+                    <p class="cal-hint">Single days off. Nobody works then: no sessions, duties or leave.</p>
                 </div>
             </div>
-            <div class="dir-scroll">
-                <table class="dir-table cal-holidays">
-                    <thead><tr><th>Date</th><th>Name</th><th class="num"><span class="sr-only">Remove</span></th></tr></thead>
-                    <tbody id="calHolidays"></tbody>
-                </table>
-            </div>
+            <ul class="cal-hol-list" id="calHolidays"></ul>
             <div class="cal-card-foot cal-add-holiday" id="calAddHoliday">
                 <input type="date" id="calHolidayDate" class="wm-select" aria-label="Holiday date">
                 <input type="text" id="calHolidayName" class="wm-select" maxlength="80" placeholder="Name, e.g. Esala Full Moon Poya" aria-label="Holiday name">
                 <button type="button" class="btn-secondary-sm" id="calHolidayAdd"><i class="fa-solid fa-plus"></i> Add</button>
+                <p class="cal-error" id="calHolidayError" hidden></p>
             </div>
-            <p class="cal-error" id="calHolidayError" hidden></p>
         </section>
     </div>
 
-    <div class="cal-actions" id="calActions">
-        <p class="cal-dirty" id="calDirty" hidden><i class="fa-solid fa-pen"></i> Unsaved changes</p>
-        <button type="button" class="btn-secondary" id="calUndo" disabled>Undo changes</button>
-        <button type="button" class="btn-primary" id="calReview" disabled>Review and save</button>
+    <!-- Only while something is unsaved -->
+    <div class="cal-savebar" id="calSavebar" hidden role="region" aria-label="Unsaved changes">
+        <p><i class="fa-solid fa-pen"></i> <span id="calDirtyText">Unsaved changes</span></p>
+        <div>
+            <button type="button" class="btn-secondary" id="calUndo">Undo changes</button>
+            <button type="button" class="btn-primary" id="calReview">Review and save</button>
+        </div>
     </div>
 
     <!-- What the change does, before it is saved (CalendarController::preview) -->
@@ -100,5 +125,72 @@ $termDraftEditable = true;
     <script type="application/json" id="calData"><?= json_encode($calendarData) ?></script>
     <script src="/js/academic_calendar.js"></script>
     <?php endif; ?>
+
+    <!-- New academic year: copy last year, or paste the issued calendar (CalendarController::newYear*) -->
+    <div class="side-drawer-overlay" id="nyDrawer" hidden>
+        <div class="side-drawer side-drawer--wide" role="dialog" aria-modal="true" aria-labelledby="nyTitle">
+            <div class="side-drawer-header">
+                <div>
+                    <h3 class="side-drawer-title" id="nyTitle">New academic year</h3>
+                    <p class="side-drawer-subtitle">Its semesters are saved as drafts: change them here any time before they are published.</p>
+                </div>
+                <button type="button" class="side-drawer-close" data-close aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="side-drawer-body">
+                <div class="ny-form" id="nyForm">
+                    <label class="ny-field">
+                        <span>Academic year</span>
+                        <input type="text" id="nyYear" class="wm-select" maxlength="7" placeholder="2026/27" autocomplete="off">
+                    </label>
+                    <div class="ny-modes" role="tablist" aria-label="How to set it up">
+                        <button type="button" class="ny-mode" role="tab" data-mode="copy" aria-selected="true">
+                            <i class="fa-regular fa-copy"></i>
+                            <strong>Copy last year</strong>
+                            <small>The same weeks a year on. Change them later if the issued calendar differs.</small>
+                        </button>
+                        <button type="button" class="ny-mode" role="tab" data-mode="paste" aria-selected="false">
+                            <i class="fa-regular fa-paste"></i>
+                            <strong>Paste the issued calendar</strong>
+                            <small>Its rows, one per line: from, to and what. Copy them straight from the PDF or a spreadsheet.</small>
+                        </button>
+                    </div>
+                    <div class="ny-panel" id="nyCopy">
+                        <label class="ny-field">
+                            <span>Copy the weeks of</span>
+                            <select id="nySource" class="wm-select"></select>
+                        </label>
+                        <label class="ny-field">
+                            <span>Semester 1 starts on (a Monday)</span>
+                            <input type="date" id="nyStart" class="wm-select" min="2000-01-03" step="7">
+                        </label>
+                        <p class="cal-hint ny-wide">Both semesters move by the same number of weeks. Holidays are not copied: they move every year, so add them on each semester's page.</p>
+                    </div>
+                    <div class="ny-panel" id="nyPaste" hidden>
+                        <label class="ny-field ny-wide">
+                            <span>The calendar's rows</span>
+                            <textarea id="nyText" class="wm-select" rows="10" spellcheck="false" placeholder="Semester I
+Teaching (7 weeks)&#9;19.04.2027&#9;06.06.2027
+Mid Semester Break&#9;07.06.2027&#9;13.06.2027
+…
+Semester II
+Teaching&#9;27.09.2027&#9;24.10.2027
+…
+Poson Full Moon Poya&#9;18.06.2027"></textarea>
+                        </label>
+                        <p class="cal-hint ny-wide">Dates as 19.04.2027, 2027-04-19 or 19 Apr 2027. A line "Semester I" / "Semester II" starts each semester's rows. A row of one to four days is a holiday (one per weekday), unless it names a kind of week ("Semester I commences": skipped). Weeks run Monday to Sunday; lines without a date are skipped.</p>
+                    </div>
+                    <p class="cal-error" id="nyError" hidden></p>
+                </div>
+                <div class="ny-result" id="nyResult" hidden></div>
+            </div>
+            <div class="side-drawer-footer">
+                <button type="button" class="btn-drawer-cancel" id="nyBack" data-close>Cancel</button>
+                <button type="button" class="btn-drawer-submit" id="nyPreview">Preview</button>
+                <button type="button" class="btn-drawer-submit" id="nySave" hidden>Save as drafts</button>
+            </div>
+        </div>
+    </div>
+    <script type="application/json" id="nyData"><?= json_encode($newYear) ?></script>
+    <script src="/js/academic_year_new.js"></script>
 </div>
 <script src="/js/term_picker.js"></script>

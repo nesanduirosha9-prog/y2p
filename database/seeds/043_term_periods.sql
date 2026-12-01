@@ -12,18 +12,21 @@
 -- 2024/25 is not on the printed calendar: Semester 1 2024/25 is assumed (the
 -- same pattern as 2025/26, no holidays), and Semester 2 2024/25 is printed
 -- only from 8 Dec 2025 (its first three weeks, from 17 Nov, are assumed).
+-- Semester 1 2026/27 (a draft) is assumed the same way, from the printed
+-- start of the next academic year, 19 Apr 2027.
 --
 -- created_by is NULL: these came from the printed calendar, not from a save
 -- on the Academic Calendar page.
-DELETE FROM term_periods
-WHERE term_id IN ('00000000-0000-4000-8000-000000202511', '00000000-0000-4000-8000-000000202512',
-                  '00000000-0000-4000-8000-000000202611', '00000000-0000-4000-8000-000000202612');
-
-SET @s124 = '00000000-0000-4000-8000-000000202511',   -- Semester 1 2024/25 (archived, assumed)
-    @s224 = '00000000-0000-4000-8000-000000202512',   -- Semester 2 2024/25 (archived)
-    @s125 = '00000000-0000-4000-8000-000000202611',   -- Semester 1 2025/26 (published)
-    @s225 = '00000000-0000-4000-8000-000000202612';   -- Semester 2 2025/26 (draft)
-
+-- Each term is found by its year and semester, not by seed 030's fixed id:
+-- a semester created on the page ("New academic year", e.g. Semester 1
+-- 2026/27 before this seed ran again) keeps its own id, and seed 030 updates
+-- that row in place (its ON DUPLICATE KEY on year + semester).
+SET @s124 = (SELECT id FROM terms WHERE academic_year = '2024/25' AND semester = 1),   -- archived, assumed
+    @s224 = (SELECT id FROM terms WHERE academic_year = '2024/25' AND semester = 2),   -- archived
+    @s125 = (SELECT id FROM terms WHERE academic_year = '2025/26' AND semester = 1),   -- archived
+    @s225 = (SELECT id FROM terms WHERE academic_year = '2025/26' AND semester = 2),   -- published
+    @s126 = (SELECT id FROM terms WHERE academic_year = '2026/27' AND semester = 1);   -- draft, assumed
+DELETE FROM term_periods WHERE term_id IN (@s124, @s224, @s125, @s225, @s126);
 INSERT INTO term_periods (id, term_id, from_date, to_date, kind, name)
 SELECT UUID(), t, f, e, k, n FROM (
     -- Semester 1 2024/25 (assumed): 7 + 8 teaching weeks
@@ -88,4 +91,13 @@ SELECT UUID(), t, f, e, k, n FROM (
     UNION ALL SELECT @s225, '2027-03-26', '2027-03-26', 'holiday',     'Good Friday'
     UNION ALL SELECT @s225, '2027-04-13', '2027-04-13', 'holiday',     'Sinhala & Tamil New Year Eve'
     UNION ALL SELECT @s225, '2027-04-14', '2027-04-14', 'holiday',     'Sinhala & Tamil New Year'
+
+    -- Semester 1 2026/27 (assumed: 2025/26's pattern from the printed 19 Apr
+    -- 2027 start, no holidays yet): 7 + mid-semester break + 8 teaching weeks
+    UNION ALL SELECT @s126, '2027-04-19', '2027-06-06', 'teaching',    NULL
+    UNION ALL SELECT @s126, '2027-06-07', '2027-06-13', 'break',       'Mid Semester Break'
+    UNION ALL SELECT @s126, '2027-06-14', '2027-08-08', 'teaching',    NULL
+    UNION ALL SELECT @s126, '2027-08-09', '2027-08-15', 'study_leave', 'Study Leave'
+    UNION ALL SELECT @s126, '2027-08-16', '2027-09-12', 'exams',       'First Semester Examination'
+    UNION ALL SELECT @s126, '2027-09-13', '2027-09-26', 'evaluation',  'Project Evaluation (2nd, 3rd & 4th year)'
 ) AS calendar;

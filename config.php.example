@@ -29,7 +29,8 @@ define('DEMO_AUTH', true);
 // this date (app/core/Clock.php), and the top bar says "Demo date: ...".
 // The seeds follow it too (re-seed after changing it). Leave it commented
 // out to use the real date. Sign-in and OTP codes always use the real clock.
-// define('DEMO_TODAY', '2026-07-08');
+// 2026-12-02 is the tests' date: week 7 of Semester 2 2025/26.
+// define('DEMO_TODAY', '2026-12-02');
 
 // Only addresses on this domain may sign up.
 define('STAFF_EMAIL_DOMAIN', 'ucsc.cmb.ac.lk');

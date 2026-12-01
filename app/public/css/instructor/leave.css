@@ -935,3 +935,39 @@
         grid-column: span 1;
     }
 }
+
+/* ---- Phase 9 step 2: the calendar's closed days, started days, the covers ---- */
+/* A holiday or a break (the reason is the button's title). */
+.lv-day.lv-day-closed {
+    background: repeating-linear-gradient(135deg, #fff7ed, #fff7ed 4px, #ffedd5 4px, #ffedd5 8px);
+    color: #c2410c;
+    cursor: not-allowed;
+    opacity: 0.8;
+}
+/* An edited leave's day that has started: selected, but it can't change. */
+.lv-day.lv-day-locked { box-shadow: inset 0 0 0 2px #94a3b8; cursor: not-allowed; }
+.lv-date-chip.is-locked { background: #f1f5f9; color: #64748b; }
+
+.lv-miss {
+    margin: 6px 0 8px;
+    font-size: 12px;
+    color: #475569;
+    display: flex;
+    gap: 6px;
+    align-items: baseline;
+    line-height: 1.4;
+}
+.lv-miss i { color: #2563eb; }
+.lv-miss.is-none i { color: #10b981; }
+.lv-miss.is-loading { color: #94a3b8; }
+.lv-miss.is-warn { color: #b45309; }
+.lv-miss.is-warn i { color: #f59e0b; }
+
+/* A colleague who is not free: listed, greyed, with the reason; not selectable. */
+.lv-combobox-item.is-unavailable { opacity: 0.55; cursor: not-allowed; }
+.lv-combobox-item.is-unavailable:hover { background: transparent; }
+.lv-combobox-name small { display: block; font-size: 11px; color: #b45309; font-weight: 400; }
+
+.lv-per-day-card.is-locked { background: #f8fafc; }
+.lv-card-note { font-size: 11px; color: #64748b; font-weight: 600; }
+.lv-locked-cover { font-size: 13px; color: #334155; margin-top: 6px; display: flex; align-items: center; gap: 6px; }

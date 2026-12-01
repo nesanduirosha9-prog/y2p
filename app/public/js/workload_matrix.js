@@ -230,6 +230,17 @@
 
     let loadBand = 'all';
 
+    /**
+     * The covers in a load (Phase 9, CoverModel on the server): "+6 h covering
+     * AMAL · −4 h covered by NML", or '' when there are none. The hours are
+     * already in l.hours; this only says where they came from.
+     */
+    function coverNote(l) {
+        return (l.covering || []).map(c => '+' + hrs(c.hours) + ' covering ' + c.code)
+            .concat((l.covered_by || []).map(c => '−' + hrs(c.hours) + ' covered by ' + c.code))
+            .join(' · ');
+    }
+
     function renderLoadDrawer() {
         const load = loadByCode();
         const med = MSTATE.median;
@@ -249,7 +260,7 @@
                 tag: 'button',
                 classes: 'wm-cand-pick' + (selected ? ' is-selected' : '') + (!l.active ? ' is-blocked' : ''),
                 attrs: `data-pick-staff="${esc(l.code)}" aria-pressed="${selected}"`,
-                reason: !l.active ? 'Inactive' : l.paused ? 'Paused' : '',
+                reason: !l.active ? 'Inactive' : l.paused ? 'Paused' : coverNote(l),
                 action: selected ? '<i class="fa-solid fa-check wm-cand-tick"></i>' : '',
             });
         }).join('') || '<p class="dir-empty">No staff match.</p>';
@@ -415,7 +426,10 @@
                         </div>
                     </td>
                     ${cells}
-                    <td class="wm-num"><strong class="wm-staff-load band-${band}">${hrs(l.hours)}</strong></td>
+                    <td class="wm-num">
+                        <strong class="wm-staff-load band-${band}">${hrs(l.hours)}</strong>
+                        ${coverNote(l) ? `<span class="wm-hours-note">${esc(coverNote(l))}</span>` : ''}
+                    </td>
                     <td class="wm-num"${notSet ? ` title="${notSet} on a course with no type yet"` : ''}>${l.courses}</td>
                     <td>${status}</td>
                     <td>

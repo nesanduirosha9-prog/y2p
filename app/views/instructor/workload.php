@@ -6,17 +6,16 @@
 //                  and count per type), hours by course (per week / so far /
 //                  semester), their duties, their leave, the days they cover
 //   Assigned Work  My duties, My assigned courses
-//   History        evaluation history (still a fixture: Part 4 owns evaluations)
+//   Monthly reports  the work done per course per month (Phase 9, WorkReportModel)
 use app\core\Clock;
 use app\core\ViewHelpers;
 
 // $assignedCourses  CourseWorkloadModel::forStaff()
 // $duties           DutyModel::forStaff() for this semester (+ my_how, my_note)
 // $overview         WorkloadController::overview()
-// $evaluationHistory  fixture
+// $reportData       WorkReportModel::forInstructor() + canEdit, limits (js/instructor/work_reports.js)
 // $canTakeLeave     an instructor (junior): leave is theirs only
 $ov = $overview;
-$scoreBand = fn($n) => $n >= 4 ? 'high' : ($n >= 3 ? 'mid' : 'low');
 $fmtH = fn($h) => rtrim(rtrim(number_format((float) $h, 1), '0'), '.');
 $fmtDate = fn($iso) => (new DateTimeImmutable($iso))->format('D j M');
 $fmtRange = fn($from, $to) => $from === $to ? $fmtDate($from) : $fmtDate($from) . ' – ' . $fmtDate($to);
@@ -47,8 +46,8 @@ $typeLabels = array_values(array_unique(array_column($assignedCourses, 'type_lab
             <i class="fa-solid fa-layer-group"></i> Assigned Work
             <?php if ($upcoming): ?><span class="wk-tab-dot show" title="<?= count($upcoming) ?> upcoming dut<?= count($upcoming) === 1 ? 'y' : 'ies' ?>"></span><?php endif; ?>
         </button>
-        <button type="button" class="wk-tab" data-tab="history">
-            <i class="fa-solid fa-list-check"></i> History
+        <button type="button" class="wk-tab" data-tab="reports">
+            <i class="fa-solid fa-file-lines"></i> Monthly reports
         </button>
     </div>
 
@@ -152,7 +151,7 @@ $typeLabels = array_values(array_unique(array_column($assignedCourses, 'type_lab
                             <th class="num">Per week</th>
                             <th class="num" title="Finished weeks only, less sessions that fell on your leave">So far</th>
                             <th class="num">Semester</th>
-                            <th>Latest rating</th>
+                            <th>Latest report</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -173,8 +172,8 @@ $typeLabels = array_values(array_unique(array_column($assignedCourses, 'type_lab
                                 <td class="num"><?= $fmtH($c['planned']) ?> h</td>
                                 <td>
                                     <?php if ($c['latest']): ?>
-                                        <span class="eval-score-pill score-<?= $scoreBand($c['latest']['rating']) ?>"
-                                              title="<?= htmlspecialchars($c['latest']['week']) ?>"><?= $c['latest']['rating'] ?> / 5</span>
+                                        <span class="wr-status wr-status-<?= htmlspecialchars($c['latest']['status']) ?>"><?= htmlspecialchars(ucfirst($c['latest']['status'])) ?></span>
+                                        <span class="wk-sub"><?= htmlspecialchars($c['latest']['month']) ?></span>
                                     <?php else: ?>
                                         <span class="wk-dash">—</span>
                                     <?php endif; ?>
@@ -217,6 +216,7 @@ $typeLabels = array_values(array_unique(array_column($assignedCourses, 'type_lab
                                                     <?= ViewHelpers::codeBadge($code, 'staff') ?>
                                                 <?php endforeach; ?>
                                             </div>
+                                            <?php if ($l['moved'] > 0): ?><span class="wk-sub">−<?= htmlspecialchars((string) $l['moved']) ?> h moved to the cover</span><?php endif; ?>
                                         </td>
                                         <td class="num"><span class="wk-state <?= $l['upcoming'] ? 'is-upcoming' : '' ?>"><?= $l['upcoming'] ? 'Upcoming' : 'Taken' ?></span></td>
                                     </tr>
@@ -299,7 +299,9 @@ $typeLabels = array_values(array_unique(array_column($assignedCourses, 'type_lab
                                 </td>
                                 <td><?= ViewHelpers::codeBadge($d['requester'], 'lecturer', $d['requester_name']) ?></td>
                                 <td>
-                                    <?= htmlspecialchars($HOW[$d['my_how']] ?? $d['my_how']) ?>
+                                    <?php // A duty cover says whose place it took: "Covering for MKO". ?>
+                                    <?= htmlspecialchars($d['my_how'] === 'cover' && preg_match('/^covering (\S+)/', $d['my_note'], $m)
+                                        ? 'Covering for ' . $m[1] : ($HOW[$d['my_how']] ?? $d['my_how'])) ?>
                                     <?php if ($d['my_note'] !== ''): ?><span class="wk-sub"><?= htmlspecialchars($d['my_note']) ?></span><?php endif; ?>
                                 </td>
                                 <td class="num"><span class="wk-state <?= $isPast ? '' : 'is-upcoming' ?>"><?= $isPast ? 'Done' : 'Upcoming' ?></span></td>
@@ -431,128 +433,24 @@ $typeLabels = array_values(array_unique(array_column($assignedCourses, 'type_lab
         </div>
     </div>
 
-    <div class="wk-body" id="wk-panel-history" hidden>
-        <!-- Filter Controls for Instructor Evaluation History -->
-        <div class="dir-controls" style="margin-bottom: 16px;">
-            <div class="search-box">
-                <i class="fa-solid fa-magnifying-glass"></i>
-                <input type="text" id="wkHistorySearch" placeholder="Search course, feedback remarks, session..." autocomplete="off">
-            </div>
-
-            <!-- Time Filter (Week, Month, Sem, Year) -->
-            <div class="seg" id="wkHistoryTimeFilter" role="group" aria-label="Filter by time">
-                <button type="button" class="seg-btn active" data-value="">All Time</button>
-                <button type="button" class="seg-btn" data-value="week">Week</button>
-                <button type="button" class="seg-btn" data-value="month">Month</button>
-                <button type="button" class="seg-btn" data-value="sem">Semester</button>
-                <button type="button" class="seg-btn" data-value="year">Year</button>
-            </div>
-
-            <!-- Calendar Stepper Navigator (Matching Image 4 tt-week-nav) -->
-            <div class="tt-week-nav" id="wkHistoryPeriodNav" style="display: none;">
-                <button type="button" class="tt-week-nav-btn" id="wkHistoryPrevBtn" aria-label="Previous period"><i class="fa-solid fa-chevron-left"></i></button>
-                <span class="tt-week-label" id="wkHistoryPeriodLabel" style="min-width: 170px;">16 – 20 Mar 2026 (Week 5)</span>
-                <button type="button" class="tt-week-nav-btn" id="wkHistoryNextBtn" aria-label="Next period"><i class="fa-solid fa-chevron-right"></i></button>
-            </div>
-
-            <!-- Course Filter Dropdown -->
-            <div class="session-dropdown-wrapper">
-                <label for="wkHistoryCourseFilter" class="session-filter-label">
-                    <i class="fa-solid fa-book-bookmark"></i> Course:
-                </label>
-                <div class="session-select-box">
-                    <select id="wkHistoryCourseFilter" class="session-dropdown">
-                        <option value="">All Courses</option>
-                        <option value="CS1101">CS1101 — Introduction to Programming</option>
-                        <option value="CS2201">CS2201 — Data Structures &amp; Algorithms</option>
-                        <option value="CS3301">CS3301 — Software Engineering</option>
-                        <option value="CS3401">CS3401 — Fundamentals of Computing Lab</option>
-                        <option value="CS2203">CS2203 — Operating Systems</option>
-                        <option value="IS1103">IS1103 — Spreadsheet Applications</option>
-                        <option value="other">Other (Cover Duties &amp; Departmental Tasks)</option>
-                    </select>
-                    <i class="fa-solid fa-chevron-down select-chevron"></i>
-                </div>
-            </div>
-        </div>
-
+    <div class="wk-body" id="wk-panel-reports" hidden>
+        <!-- Monthly reports (Phase 9): per course, per month, the work done.
+             Drawn by js/instructor/work_reports.js from #wrData. -->
         <div class="wk-table-card">
             <div class="wk-table-header">
-                <p><i class="fa-solid fa-clipboard-check" style="color:#1a3a6b;margin-right:6px;"></i>Course Evaluation &amp; Performance History</p>
-                <span class="wk-table-header-hint" id="wkHistoryCountDisplay"><?= count($evaluationHistory ?? []) ?> evaluation records</span>
+                <p><i class="fa-solid fa-file-lines" style="color:#1a3a6b;margin-right:6px;"></i>Monthly reports</p>
+                <span class="wk-table-header-hint">
+                    <?= $reportData['canEdit']
+                        ? 'List the work you did each month, per course, and submit it to the course\'s lecturer.'
+                        : 'Read only.' ?>
+                </span>
             </div>
-            <div class="dir-scroll">
-                <table class="dir-table" id="instructorEvaluationHistoryTable">
-                    <thead>
-                        <tr>
-                            <th style="width: 150px;">Date &amp; Period</th>
-                            <th style="width: 130px;">Course Code</th>
-                            <th style="min-width: 230px;">Course Name</th>
-                            <th style="width: 150px;">Session Type</th>
-                            <th style="width: 170px;">Performance Rating</th>
-                            <th style="width: 140px; text-align: right;">Status</th>
-                        </tr>
-                    </thead>
-                    <tbody id="wkHistoryTbody">
-                        <?php foreach (($evaluationHistory ?? []) as $h): ?>
-                            <?php
-                            $isEval = ($h['status'] ?? '') === 'Evaluated';
-                            $isOther = !empty($h['is_other']);
-                            $histSearch = strtolower($h['course_code'] . ' ' . $h['course_name'] . ' ' . $h['session_type'] . ' ' . $h['week'] . ' ' . $h['month'] . ' ' . $h['semester'] . ' ' . $h['year'] . ' ' . ($isEval ? 'evaluated' : 'not evaluated') . ($isOther ? ' other cover' : ''));
-                            ?>
-                            <tr class="wk-history-row"
-                                data-week="<?= htmlspecialchars($h['week']) ?>"
-                                data-month="<?= htmlspecialchars($h['month']) ?>"
-                                data-sem="<?= htmlspecialchars($h['semester']) ?>"
-                                data-year="<?= htmlspecialchars($h['year']) ?>"
-                                data-course="<?= htmlspecialchars($h['course_code']) ?>"
-                                data-is-other="<?= $isOther ? '1' : '0' ?>"
-                                data-search="<?= htmlspecialchars($histSearch) ?>">
-                                <td>
-                                    <div style="font-weight: 600; color: #0f1c2e;"><?= htmlspecialchars($h['date']) ?></div>
-                                    <div style="font-size: 11px; color: #64748b;"><?= htmlspecialchars($h['week']) ?> &middot; <?= htmlspecialchars($h['semester']) ?></div>
-                                </td>
-                                <td>
-                                    <?= \app\core\ViewHelpers::codeBadge($h['course_code'], 'course', $h['course_name'] ?? '') ?>
-                                </td>
-                                <td>
-                                    <div style="font-weight: 600; color: #0f1c2e;"><?= htmlspecialchars($h['course_name']) ?></div>
-                                </td>
-                                <td>
-                                    <?php if ($isOther): ?>
-                                        <span class="pill pill-muted"><i class="fa-solid fa-user-clock" style="margin-right: 3px;"></i> <?= htmlspecialchars($h['session_type']) ?></span>
-                                    <?php else: ?>
-                                        <span class="pill pill-muted"><?= htmlspecialchars($h['session_type']) ?></span>
-                                    <?php endif; ?>
-                                </td>
-                                <td>
-                                    <?php if ($isEval && !empty($h['rating'])): ?>
-                                        <?php $r = (int)round((float)$h['rating']); ?>
-                                        <span class="eval-score-pill score-<?= $scoreBand($r) ?>"><?= $r ?> / 5</span>
-                                    <?php else: ?>
-                                        <span style="color: #94a3b8; font-weight: 500;">—</span>
-                                    <?php endif; ?>
-                                </td>
-                                <td style="text-align: right;">
-                                    <?php if ($isEval): ?>
-                                        <span class="pill pill-active" style="background: #e6f9ed; color: #166534; font-size: 11px;">
-                                            Evaluated
-                                        </span>
-                                    <?php else: ?>
-                                        <span class="pill pill-pending" style="background: #fef3c7; color: #92400e; font-size: 11px;">
-                                            Not Evaluated
-                                        </span>
-                                    <?php endif; ?>
-                                </td>
-                            </tr>
-                        <?php endforeach; ?>
-                    </tbody>
-                </table>
-                <p class="dir-empty" id="wkHistoryEmptyMsg" style="display: none;">No evaluation records match your filter criteria.</p>
-            </div>
+            <div id="wrList" class="wr-list"></div>
         </div>
+        <script type="application/json" id="wrData"><?= json_encode($reportData, JSON_HEX_TAG | JSON_HEX_AMP) ?></script>
     </div>
 </div>
 
 <script src="/js/instructor/workload.js"></script>
+<script src="/js/instructor/work_reports.js"></script>
 <script src="/js/term_picker.js"></script>

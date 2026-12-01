@@ -199,9 +199,17 @@ class WorkloadRules
      *
      * $weekDuties is DutyModel::between() for this week; each duty needs an
      * 'assigned' list.
+     *
+     * $covers is CoverModel::forTerm() (Phase 9 step 3): each item's hours
+     * leave 'from' (on leave) and go to 'to' (covering), under the course's
+     * type, so the two totals change by the same amount and the sum of all
+     * hours stays the same. Each row then also has
+     *    'covering'   => [['code' => 'AMAL', 'hours' => 6.0], …]   whose work they took
+     *    'covered_by' => [['code' => 'NML',  'hours' => 6.0], …]   who took theirs
+     * The task counts don't change (a cover is not a course of their own).
      * People not in $roster (for example a senior on a course) are ignored.
      */
-    public static function staffLoad(array $roster, array $courses, array $weekDuties): array
+    public static function staffLoad(array $roster, array $courses, array $weekDuties, array $covers = []): array
     {
         // One empty {hours, count} per column, plus 'not_set'.
         $emptyByType = [];
@@ -220,7 +228,9 @@ class WorkloadRules
                 'courses' => 0,
                 'hours'   => 0.0,
                 'duties'  => 0,
-                'by_type' => $emptyByType,
+                'by_type'    => $emptyByType,
+                'covering'   => [],
+                'covered_by' => [],
             ];
         }
 
@@ -252,9 +262,39 @@ class WorkloadRules
             }
         }
 
+        // Covers: the hours move from the person on leave to their cover.
+        // Either side may be outside $roster; then only the other side moves.
+        foreach ($covers as $cv) {
+            $column = $cv['type'] ?? 'not_set';
+            if (isset($load[$cv['from']])) {
+                $load[$cv['from']]['hours'] -= $cv['hours'];
+                $load[$cv['from']]['by_type'][$column]['hours'] -= $cv['hours'];
+                $load[$cv['from']]['covered_by'][$cv['to']] = ($load[$cv['from']]['covered_by'][$cv['to']] ?? 0) + $cv['hours'];
+            }
+            if (isset($load[$cv['to']])) {
+                $load[$cv['to']]['hours'] += $cv['hours'];
+                $load[$cv['to']]['by_type'][$column]['hours'] += $cv['hours'];
+                $load[$cv['to']]['covering'][$cv['from']] = ($load[$cv['to']]['covering'][$cv['from']] ?? 0) + $cv['hours'];
+            }
+        }
+
         // Adding many decimals can leave 52.00000001; round once at the end.
+        // The cover maps ['AMAL' => 6.0] become lists, so the JSON is always
+        // an array (an empty PHP map would be [] and a full one {}).
+        $asList = function (array $byCode): array {
+            $list = [];
+            foreach ($byCode as $code => $hours) {
+                $list[] = ['code' => (string) $code, 'hours' => round($hours, 1)];
+            }
+            return $list;
+        };
         foreach ($load as $code => $l) {
             $load[$code]['hours'] = round($l['hours'], 1);
+            foreach ($l['by_type'] as $key => $t) {
+                $load[$code]['by_type'][$key]['hours'] = round($t['hours'], 1);
+            }
+            $load[$code]['covering'] = $asList($l['covering']);
+            $load[$code]['covered_by'] = $asList($l['covered_by']);
         }
 
         return array_values($load);
@@ -338,10 +378,12 @@ class WorkloadRules
      *    'blocks' => ['CS2201' => ['MAT' => 'Would be overloaded', …], …]]   only non-empty reasons
      * Sent with the page and with every matrix write's answer, so the page
      * never works a load, a band or a block reason out itself.
+     * $covers is CoverModel::forTerm(): the loads, the median, the bands and
+     * the "Would be overloaded" blocks all count the covers (Phase 9 step 3).
      */
-    public static function matrixState(array $roster, array $courses): array
+    public static function matrixState(array $roster, array $courses, array $covers = []): array
     {
-        $load   = self::staffLoad($roster, $courses, []);
+        $load   = self::staffLoad($roster, $courses, [], $covers);
         $median = self::medianHours($load);
         $blocks = [];
         foreach ($courses as $c) {

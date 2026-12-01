@@ -27,17 +27,19 @@ class TermWorkload
      *      for is over ("The semester ended before it was decided."). Their
      *      lecturer and sender are told: queued here, sent by publish()
      *      after the commit (WorkloadNotifier).
+     *   2b. Write $old's passed covers into allocation_log (kind 'cover',
+     *      AllocationLogModel::freezeCovers()): History keeps showing them.
      *   3. course_staff's instructor rows mirror the current term (D2): empty
      *      them and rebuild them from $new's allocations, which for a new
      *      term is nobody.
-     * Nothing else is deleted, and no History row is touched.
+     * Nothing else is deleted, and no existing History row is touched.
      * $old is null the very first time a term is published.
      * Returns what it did, for the caller or a test:
-     *   ['frozen' => 15, 'cancelled' => 2, 'instructors' => 0]
+     *   ['frozen' => 15, 'cancelled' => 2, 'covers' => 6, 'instructors' => 0]
      */
     public function onTermPublished(PDO $pdo, ?array $old, array $new): array
     {
-        $done = ['frozen' => 0, 'cancelled' => 0, 'instructors' => 0];
+        $done = ['frozen' => 0, 'cancelled' => 0, 'covers' => 0, 'instructors' => 0];
 
         if ($old !== null) {
             // 1. Freeze.
@@ -90,6 +92,11 @@ class TermWorkload
             );
             $cancel->execute(['term' => $old['id'], 'now' => Clock::nowSql()]);
             $done['cancelled'] = $cancel->rowCount();
+
+            // 2b. Its passed covers go into the log (Phase 9): once archived
+            //     it keeps no sessions to work them out from, and History
+            //     must still show "Covering for MAB".
+            $done['covers'] = (new AllocationLogModel())->freezeCovers($old, Clock::today());
         }
 
         // 3. The instructor mirror follows the new current term.

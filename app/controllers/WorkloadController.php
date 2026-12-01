@@ -10,6 +10,7 @@ use app\models\AcademicCalendar;
 use app\models\AllocationLogModel;
 use app\models\AvailabilityModel;
 use app\models\CourseWorkloadModel;
+use app\models\CoverModel;
 use app\models\WorkloadRules;
 use app\models\DutyModel;
 use app\models\DutyRequestModel;
@@ -127,6 +128,9 @@ class WorkloadController extends Controller
         $model   = new CourseWorkloadModel();
         $roster  = $model->roster();
         $courses = $term === null ? [] : $model->courses($term);
+        // Covers move hours from the person on leave to their cover (Phase 9):
+        // every total on the page counts them (CoverModel::forTerm()).
+        $covers  = $term === null ? [] : (new CoverModel())->forTerm($term, $courses);
 
         // This week (Mon-Fri), for the History tab's live changes.
         $week = WorkloadPrototypeData::week();
@@ -160,7 +164,7 @@ class WorkloadController extends Controller
                 // and band, the median, who may not join which course):
                 // WorkloadRules::matrixState(). Every matrix write's answer
                 // carries it again, with the rows.
-                'state'       => WorkloadRules::matrixState($roster, $courses),
+                'state'       => WorkloadRules::matrixState($roster, $courses, $covers),
                 // Labels: the type dropdown (P/T/AM), the By staff view's
                 // columns, and what a course with no type shows.
                 'supportTypes' => WorkloadRules::SUPPORT_TYPES,
@@ -184,7 +188,7 @@ class WorkloadController extends Controller
                 'today'       => Clock::today(),
                 'week'        => $week['from'],
             ],
-            'schedulerData' => $canEdit ? $this->schedulerData($term, $roster, $courses) : null,
+            'schedulerData' => $canEdit ? $this->schedulerData($term, $roster, $courses, $covers) : null,
             // Everything before this week, plus this week's duties as they
             // ship. On the Coordinator's page js/scheduler.js then replaces
             // the latter live, and js/workload_matrix.js adds course edits.
@@ -193,7 +197,7 @@ class WorkloadController extends Controller
                 // was on a duty shows once its day has passed; removals,
                 // cancellations and course changes show at once.
                 // Only the shown term's rows (by its id).
-                'records'  => $term === null ? [] : (new AllocationLogModel())->history($term, Clock::today()),
+                'records'  => $term === null ? [] : (new AllocationLogModel())->history($term, Clock::today(), $courses),
                 // The weeks the period picker steps through. The current
                 // term keeps the whole calendar (as before Phase 8); any
                 // other term gets only its own weeks, so History opens on
@@ -214,7 +218,7 @@ class WorkloadController extends Controller
     // $term (always the current one: only the Coordinator's current term has
     // a scheduler), $roster and $courses are the ones distribution() already
     // loaded, passed in so each is queried once per page.
-    private function schedulerData(array $term, array $roster, array $courses): array
+    private function schedulerData(array $term, array $roster, array $courses, array $covers): array
     {
         $week     = WorkloadPrototypeData::week();
         $requests = (new DutyRequestModel())->pending();
@@ -251,6 +255,13 @@ class WorkloadController extends Controller
             'staff'        => $roster,
             'availability' => (new AvailabilityModel())->grid($roster, $courses, $term),
             'leave'        => (new AvailabilityModel())->leaveBetween($week['from'], $until),
+            // Sessions someone covers for a colleague on leave, from this Monday
+            // on: Who's free shows the cover busy then (CoverModel::forTerm()).
+            'covers'       => array_values(array_map(
+                fn($c) => ['date' => $c['date'], 'from' => $c['from'], 'to' => $c['to'],
+                            'start_hour' => $c['start_hour'], 'end_hour' => $c['end_hour']],
+                array_filter($covers, fn($c) => $c['date'] >= $week['from'] && $c['date'] <= $until)
+            )),
             'slots'        => DutyModel::SLOTS,
             'slotHours'    => DutyModel::SLOT_HOURS,
             'weekdays'     => DutyModel::WEEKDAYS,

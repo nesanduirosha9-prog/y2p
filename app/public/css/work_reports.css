@@ -1,0 +1,114 @@
+/* work_reports.css — monthly work reports (Phase 9): My Workload's Monthly
+   reports tab, the lecturer's panel on My Courses, the Evaluations page. */
+
+/* Status pills: none / draft / submitted / evaluated */
+.wr-status {
+    display: inline-block;
+    padding: 2px 10px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+    border: 1px solid transparent;
+}
+.wr-status-none      { background: #f1f5f9; color: #64748b; border-color: #e2e8f0; }
+.wr-status-draft     { background: #fef3c7; color: #92400e; border-color: #fde68a; }
+.wr-status-submitted { background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe; }
+.wr-status-evaluated { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
+
+/* Months and cards */
+.wr-list { padding: 4px 16px 16px; }
+.wr-month { margin-top: 12px; }
+.wr-month > summary {
+    cursor: pointer;
+    padding: 8px 0;
+    font-size: 14px;
+    color: #0f172a;
+    list-style-position: inside;
+}
+.wr-month-count { margin-left: 8px; font-size: 12px; color: #64748b; }
+
+.wr-card {
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    padding: 12px 14px;
+    margin: 8px 0 12px;
+    background: #fff;
+}
+.wr-card-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+.wr-card-head .lec-identity { flex: 1 1 auto; min-width: 0; }
+.wr-lecturer { font-size: 12px; color: #64748b; display: inline-flex; align-items: center; gap: 6px; }
+
+/* Items */
+.wr-items { margin: 10px 0 0; padding-left: 22px; }
+.wr-item { margin: 4px 0; font-size: 13px; color: #1e293b; }
+.wr-item-input {
+    width: calc(100% - 36px);
+    padding: 6px 10px;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    font: inherit;
+    font-size: 13px;
+}
+.wr-item-input:focus { outline: 2px solid #93c5fd; border-color: #3b82f6; }
+.wr-item-x {
+    width: 26px; height: 26px;
+    border: none; background: none;
+    color: #94a3b8; font-size: 18px; cursor: pointer;
+}
+.wr-item-x:hover { color: #b91c1c; }
+
+/* Ticks (the lecturer's panel) */
+.wr-check { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
+.wr-check input { margin-top: 3px; }
+.wr-item.is-acknowledged { color: #047857; }
+.wr-item.is-not-acknowledged { color: #94a3b8; text-decoration: line-through; }
+
+.wr-empty, .wr-note { margin: 8px 0 0; font-size: 12px; color: #64748b; }
+.wr-comment {
+    width: 100%;
+    min-height: 64px;
+    margin-top: 10px;
+    padding: 8px 10px;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    font: inherit;
+    font-size: 13px;
+    resize: vertical;
+}
+.wr-comment-read {
+    margin: 10px 0 0;
+    padding: 8px 10px;
+    background: #f8fafc;
+    border-left: 3px solid #a7f3d0;
+    font-size: 13px;
+    color: #334155;
+    white-space: pre-wrap;
+}
+
+.wr-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+    flex-wrap: wrap;
+}
+.wr-actions .wr-add { margin-right: auto; }
+.wr-msg { font-size: 12px; color: #64748b; }
+.wr-msg.is-error { color: #b91c1c; }
+
+/* My Courses' semester picker (open terms only) */
+.wr-term-pick { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; font-size: 13px; color: #334155; }
+
+/* Evaluations page: the counts and the expandable rows */
+.wr-counts { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.wr-count { padding: 8px 14px; border: 1px solid #e2e8f0; border-radius: 10px; background: #fff; font-size: 12px; color: #64748b; }
+.wr-count strong { display: block; font-size: 18px; color: #0f172a; }
+.wr-row { cursor: pointer; }
+.wr-row:hover td { background: #f8fafc; }
+.wr-detail td { background: #f8fafc; padding: 4px 16px 12px; }

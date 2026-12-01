@@ -96,7 +96,7 @@ class AllocationLogModel
      * the rules above still say what had happened by now. Read only: nothing
      * here changes the log.
      */
-    public function history(array $term, string $today): array
+    public function history(array $term, string $today, ?array $courses = null): array
     {
         $stmt = Database::getConnection()->prepare(
             "SELECT kind, event_date, staff_code, how, note, course_code, course_name,
@@ -108,6 +108,7 @@ class AllocationLogModel
         $stmt->execute(['term' => $term['id']]);
 
         $out = [];
+        $frozen = [];       // kind 'cover': an archived term's covers (freezeCovers())
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
             $isChange = in_array($r['how'], self::CHANGES, true);
 
@@ -133,11 +134,101 @@ class AllocationLogModel
                 'slots'         => $r['start_hour'] === null ? [] : DutyModel::slotsFor((int) $r['start_hour'], (int) $r['duration_hours']),
                 'how'           => $r['how'],
                 'note'          => $r['note'] ?? '',
+                // Whose place they took: a duty cover's note reads "covering MKO (Sick leave)",
+                // a frozen session cover's title "Covering for MKO (Sick leave)".
+                'covering'      => $r['how'] === 'cover' && preg_match('/^covering (?:for )?(\S+)/i', $r['kind'] === 'cover' ? $r['title'] : ($r['note'] ?? ''), $m) ? $m[1] : null,
                 'at'            => $r['occurred_at'],
                 'happened'      => $happened,
             ];
+            // A frozen session cover reads exactly as it did when worked out (coverRows()).
+            if ($r['kind'] === 'cover') {
+                $row = array_pop($out);
+                $row['at'] = $r['event_date'] . ' 00:00:00';
+                $row['happened'] = $r['event_date'];
+                $frozen[] = $row;
+            }
         }
+        // coverRows()' two extra keys are only for freezeCovers().
+        $live = array_map(fn($c) => array_diff_key($c, ['start_hour' => 0, 'duration' => 0]), $this->coverRows($term, $today, $courses));
+        return array_merge($out, $frozen, $live);
+    }
+
+    /**
+     * One row per session covered for a colleague on leave, once its day has
+     * passed (Phase 9, CoverModel::forTerm()). Not stored in the log: worked
+     * out when read, from leave_days, so editing a leave never leaves a stale
+     * row behind. Shaped like the log's rows (kind 'cover'):
+     *   staff = the cover, title = "Covering for AMAL (Sick leave)",
+     *   note = "CS2201 lab 8–10 · 2 h", covering = 'AMAL'.
+     * $courses is CourseWorkloadModel::courses($term) when the caller has it.
+     */
+    private function coverRows(array $term, string $today, ?array $courses): array
+    {
+        if ($term['status'] === 'archived') {
+            return [];
+        }
+        $courses ??= (new CourseWorkloadModel())->courses($term);
+        $byCode = array_column($courses, null, 'code');
+        $h12 = fn($h) => $h > 12 ? $h - 12 : $h;   // 13 -> 1, as the slot labels ('1-2')
+        $out = [];
+        foreach ((new CoverModel())->forTerm($term, $courses) as $c) {
+            if ($c['date'] >= $today) {
+                continue;            // not happened yet
+            }
+            $course = $byCode[$c['course']] ?? [];
+            $out[] = [
+                'kind'          => 'cover',
+                'date'          => $c['date'],
+                'week'          => self::mondayOf($c['date']),
+                'staff'         => $c['to'],
+                'course'        => $c['course'],
+                'course_name'   => $course['name'] ?? '',
+                'lecturer'      => $course['lecturer'] ?? '',
+                'lecturer_name' => $course['lecturer_name'] ?? '',
+                'title'         => 'Covering for ' . $c['from'] . ' (' . $c['leave_type'] . ')',
+                'slots'         => DutyModel::slotsFor((int) $c['start_hour'], (int) ($c['end_hour'] - $c['start_hour'])),
+                'how'           => 'cover',
+                'note'          => $c['course'] . ' ' . $c['session'] . ' ' . $h12($c['start_hour']) . '–' . $h12($c['end_hour']) . ' · ' . $c['hours'] . ' h',
+                'covering'      => $c['from'],
+                'at'            => $c['date'] . ' 00:00:00',
+                'happened'      => $c['date'],
+                'start_hour'    => (int) $c['start_hour'],                       // for freezeCovers()
+                'duration'      => (int) ($c['end_hour'] - $c['start_hour']),
+            ];
+        }
+        usort($out, fn($a, $b) => strcmp($a['date'], $b['date']));   // stable: same-day rows keep their order
         return $out;
+    }
+
+    /**
+     * When $term is archived (TermWorkload::onTermPublished(), inside
+     * publish()'s transaction, while $term is still the current one): its
+     * passed covers are written into the log as kind 'cover', because an
+     * archived term keeps no sessions to work them out from. History then
+     * reads them like any other row, the same as before. Returns how many.
+     */
+    public function freezeCovers(array $term, string $today): int
+    {
+        $rows = $this->coverRows($term, $today, null);
+        foreach ($rows as $c) {
+            $this->record([
+                'term_id'        => $term['id'],
+                'term_label'     => TermModel::label($term),
+                'kind'           => 'cover',
+                'event_date'     => $c['date'],
+                'staff_code'     => $c['staff'],
+                'how'            => 'cover',
+                'note'           => $c['note'],
+                'course_code'    => $c['course'],
+                'course_name'    => $c['course_name'],
+                'lecturer_code'  => $c['lecturer'] !== '' ? $c['lecturer'] : null,
+                'lecturer_name'  => $c['lecturer_name'] !== '' ? $c['lecturer_name'] : null,
+                'title'          => $c['title'],
+                'start_hour'     => $c['start_hour'],
+                'duration_hours' => $c['duration'],
+            ]);
+        }
+        return count($rows);
     }
 
     /** The Monday of the week $iso falls in ('YYYY-MM-DD'). */

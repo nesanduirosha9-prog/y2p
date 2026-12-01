@@ -6,9 +6,12 @@ use app\core\Clock;
 use app\core\Controller;
 use app\core\Request;
 use app\core\Response;
+use app\models\AcademicCalendar;
 use app\models\LeaveRequestModel;
 use app\models\NotificationModel;
+use app\models\TermModel;
 use DateTime;
+use DateTimeImmutable;
 use PDOException;
 
 // LeaveController (instructors): the personal "Leave" page and its CRUD.
@@ -18,8 +21,15 @@ use PDOException;
 // In-Charge included, are sent to My Courses, and their JSON calls get 403.
 // 1. index()   — GET /leave, the member's own leave + who may cover them.
 // 2. store()   — POST /leave, records leave with a cover per day.
-// 3. update()  — PUT /leave/{id}, edits it before its first day.
+// 3. update()  — PUT /leave/{id}, edits it until its last day: the days that
+//                have started stay as they were (Phase 9 step 2).
 // 4. destroy() — DELETE /leave/{id}, cancels (deletes) it before its first day.
+// 5. coverOptions() — GET /leave/cover-options?dates=…&from=&to=&leave=, per
+//                day: what needs covering and who is free to (Phase 9 step 2).
+// The days must be working days of the semester (AcademicCalendar), the
+// hours inside 8:00-17:00, and nothing may have started already
+// (LeaveRequestModel::dateProblems(): 400). Every cover must be free to
+// cover (LeaveRequestModel::coverOptions(): 409).
 // Each change tells the affected cover staff (notifyCovers()).
 //
 // JSON body for store/update:
@@ -62,11 +72,61 @@ class LeaveController extends Controller
             'notificationCount' => (new NotificationModel())->unreadCount($me),
             'leaveData' => [
                 'today' => Clock::today(),
+                // The time now (Clock), so today's hours offer only times still ahead.
+                'now' => Clock::now()->format('H:i'),
                 'rank' => $_SESSION['academic_rank'] ?? null,
                 'records' => $leave->forRequester($me),
                 'covers' => $leave->coverCandidates($me),
+                'dayStart' => LeaveRequestModel::DAY_START,
+                'dayEnd' => LeaveRequestModel::DAY_END,
+                // The semester's calendar for the date picker: the days leave
+                // may be taken, and why the others can't (AcademicCalendar).
+                'calendar' => self::calendarFor(TermModel::current()),
             ],
         ]);
+    }
+
+    /**
+     * The date picker's calendar: the current term's first and last working
+     * day, and every weekday between them that is not a working day, with
+     * the reason ("Wed 29 Jul is a holiday (Esala Full Moon Poya).").
+     * Null with no published term.
+     */
+    private static function calendarFor(?array $term): ?array
+    {
+        if ($term === null) {
+            return null;
+        }
+        $closed = [];
+        $last = $term['term_end'];
+        for ($d = new DateTimeImmutable(max($term['start_date'], Clock::today())); $d->format('Y-m-d') <= $last; $d = $d->modify('+1 day')) {
+            $iso = $d->format('Y-m-d');
+            if ((int) $d->format('N') <= 5 && ($why = AcademicCalendar::whyNot($term, $iso, 'working')) !== null) {
+                $closed[$iso] = $why;
+            }
+        }
+        return ['label' => $term['label'], 'first' => $term['start_date'], 'last' => $last, 'closed' => (object) $closed];
+    }
+
+    /** GET /leave/cover-options?dates=2026-07-14,2026-07-15&from=09:00&to=12:00&leave=<id being edited> */
+    public function coverOptions(Request $request, Response $response)
+    {
+        if (!$this->guardInstructor($response)) {
+            return;
+        }
+        $q = $request->getQueryParams();
+        $str = fn(string $k) => is_string($q[$k] ?? null) ? $q[$k] : null;   // an array (?from[]=) is ignored
+        $dates = array_slice(array_filter(explode(',', (string) $str('dates'))), 0, self::MAX_DAYS);
+        [$from, $to] = [$str('from'), $str('to')];
+        $hhmm = '/^([01]\d|2[0-3]):[0-5]\d$/';
+        if ($from !== null && $from !== '' && (!preg_match($hhmm, $from) || !preg_match($hhmm, (string) $to) || $from >= $to)) {
+            $response->json(['success' => false, 'message' => 'The end time must be after the start time.'], 400);
+            return;
+        }
+        $from = $from === '' ? null : $from;
+        $to = $from === null ? null : $to;
+        $response->json(['success' => true, 'days' => (new LeaveRequestModel())->coverOptions(
+            $_SESSION['staff_code'], $dates, $from, $to, $str('leave') ?: null)]);
     }
 
     /** POST /leave */
@@ -81,6 +141,18 @@ class LeaveController extends Controller
         [$data, $days, $error] = $this->readRequest($request, $leave, $me);
         if ($error !== null) {
             $response->json(['success' => false, 'message' => $error], 400);
+            return;
+        }
+        // The days and hours: working days, 8:00-17:00, nothing started (400).
+        $problems = $leave->dateProblems(TermModel::current(), array_column($days, 'date'), $data['time_from'], $data['time_to'], Clock::now());
+        if ($problems !== []) {
+            $response->json(['success' => false, 'message' => implode(' ', $problems)], 400);
+            return;
+        }
+        // Every cover free to cover what the leave leaves (409).
+        $why = $this->coverProblem($leave, $me, $days, $data, null);
+        if ($why !== null) {
+            $response->json(['success' => false, 'message' => $why], 409);
             return;
         }
 
@@ -112,13 +184,46 @@ class LeaveController extends Controller
         $me = $_SESSION['staff_code'];
         $id = $params['id'] ?? '';
         $leave = new LeaveRequestModel();
-        [$data, $days, $error] = $this->readRequest($request, $leave, $me);
+        $was = $leave->find($id);
+        $started = $was !== null && $was['requester_code'] === $me ? $leave->passedDays($was, Clock::now()) : [];
+        [$data, $days, $error] = $this->readRequest($request, $leave, $me, $started);
         if ($error !== null) {
             $response->json(['success' => false, 'message' => $error], 400);
             return;
         }
 
         $before = $leave->find($id);
+        if ($before === null || $before['requester_code'] !== $me) {
+            $response->json(['success' => false, 'message' => 'This leave can no longer be edited.'], 409);
+            return;
+        }
+        // The days that have started stay as they were, and so do the hours.
+        $passed = $leave->passedDays($before, Clock::now());
+        $coverOn = array_column($days, 'cover_code', 'date');
+        foreach ($passed as $date => $cover) {
+            if (($coverOn[$date] ?? null) !== $cover) {
+                $response->json(['success' => false, 'message' => (new DateTimeImmutable($date))->format('D j M')
+                    . ' has already started, so it stays as it was (with its cover).'], 409);
+                return;
+            }
+        }
+        if ($passed !== [] && ($data['time_from'] !== $before['time_from'] || $data['time_to'] !== $before['time_to'])) {
+            $response->json(['success' => false, 'message' => "The hours can't change once the leave has started."], 409);
+            return;
+        }
+        // The other days are checked like new ones.
+        $fresh = array_values(array_filter($days, fn($d) => !isset($passed[$d['date']])));
+        $problems = $leave->dateProblems(TermModel::current(), array_column($fresh, 'date'), $data['time_from'], $data['time_to'], Clock::now());
+        if ($problems !== []) {
+            $response->json(['success' => false, 'message' => implode(' ', $problems)], 400);
+            return;
+        }
+        $why = $fresh === [] ? null : $this->coverProblem($leave, $me, $fresh, $data, $id);
+        if ($why !== null) {
+            $response->json(['success' => false, 'message' => $why], 409);
+            return;
+        }
+
         $clashes = $leave->conflicts($me, $days, $id);
         if ($clashes !== []) {
             $response->json(['success' => false, 'message' => implode(' ', $clashes)], 409);
@@ -126,13 +231,13 @@ class LeaveController extends Controller
         }
 
         try {
-            $ok = $before !== null && $leave->updateUpcoming($id, $me, $data, $days);
+            $ok = $leave->updateUpcoming($id, $me, $data, $days);
         } catch (PDOException $e) {
             $this->failSave($response, $e);
             return;
         }
         if (!$ok) {
-            $response->json(['success' => false, 'message' => 'This leave can no longer be edited. Leave can be changed up to the day before it starts.'], 409);
+            $response->json(['success' => false, 'message' => 'This leave can no longer be edited: it has ended.'], 409);
             return;
         }
 
@@ -164,6 +269,24 @@ class LeaveController extends Controller
 
     // --- internals -----------------------------------------------------------
 
+    /**
+     * The first cover in $days who is not free to cover that day, in words
+     * ("Mr. A. Tissera can't cover Tue 14 Jul: Busy in their own sessions then
+     * (8:00–9:00)."), or null when every one is (LeaveRequestModel::coverOptions()).
+     */
+    private function coverProblem(LeaveRequestModel $leave, string $me, array $days, array $data, ?string $ignoreLeave): ?string
+    {
+        $coverOn = array_column($days, 'cover_code', 'date');
+        foreach ($leave->coverOptions($me, array_keys($coverOn), $data['time_from'], $data['time_to'], $ignoreLeave) as $day) {
+            foreach ($day['options'] as $o) {
+                if ($o['code'] === $coverOn[$day['date']] && !$o['available']) {
+                    return "{$o['name']} can't cover {$day['label']}: {$o['why']}.";
+                }
+            }
+        }
+        return null;
+    }
+
     /** Is the signed-in member an instructor (junior)? Only they take leave. */
     private static function isInstructor(): bool
     {
@@ -191,7 +314,7 @@ class LeaveController extends Controller
      * Validates the JSON body shared by store() and update().
      * Returns [$data, $days, null] on success, or [null, null, $message].
      */
-    private function readRequest(Request $request, LeaveRequestModel $leave, string $me): array
+    private function readRequest(Request $request, LeaveRequestModel $leave, string $me, array $keep = []): array
     {
         $body = $request->getBody();
         $fail = fn(string $message) => [null, null, $message];
@@ -224,7 +347,7 @@ class LeaveController extends Controller
         }
 
         $covers = array_column($leave->coverCandidates($me), 'name', 'code');
-        $today = Clock::today();
+        // (Past days, weekends, holidays, breaks: dateProblems(), after this.)
         $days = [];
         foreach ($rawDays as $day) {
             $date = is_array($day) ? (string)($day['date'] ?? '') : '';
@@ -234,16 +357,12 @@ class LeaveController extends Controller
             if (!$parsed || $parsed->format('Y-m-d') !== $date) {
                 return $fail('One of the dates is not valid.');
             }
-            if ($date < $today) {
-                return $fail('Leave cannot be requested for a past date.');
-            }
-            if ((int)$parsed->format('N') >= 6) {
-                return $fail('Leave can only be taken on weekdays.');
-            }
             if (isset($days[$date])) {
                 return $fail('The same date is listed twice.');
             }
-            if (!isset($covers[$cover])) {
+            // ($keep: an edited leave's started days may keep their cover, even one
+            //  who has since been deactivated; update() checks they are unchanged.)
+            if (!isset($covers[$cover]) && ($keep[$date] ?? null) !== $cover) {
                 return $fail('Choose a cover person for ' . $parsed->format('D j M') . '.');
             }
             $days[$date] = ['date' => $date, 'cover_code' => $cover];

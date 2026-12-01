@@ -39,12 +39,14 @@ class AllocationSuggester
      *                   ['kind' => 'move', 'course' => 'CS1101', 'from' => 'MAB', 'to' => 'MYB'], …],
      *    'unfilled' => [['course' => 'CS2203', 'missing' => 1], …],
      *    'untyped'  => ['CS3303', …]]
+     * $covers are the term's cover items (CoverModel::forTerm()), so the
+     * projected loads are the ones the page shows.
      */
-    public static function plan(array $roster, array $courses): array
+    public static function plan(array $roster, array $courses, array $covers = []): array
     {
         // Projected load per person (copies: nothing real changes).
         $proj = [];
-        foreach (WorkloadRules::staffLoad($roster, $courses, []) as $l) {
+        foreach (WorkloadRules::staffLoad($roster, $courses, [], $covers) as $l) {
             $proj[$l['code']] = $l;
         }
         $onCourse = [];   // course code => [staff code => true], projected

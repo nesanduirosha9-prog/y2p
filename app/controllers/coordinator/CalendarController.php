@@ -9,6 +9,7 @@ use app\core\Database;
 use app\core\Request;
 use app\core\Response;
 use app\models\AcademicCalendar;
+use app\models\AcademicYearImport;
 use app\models\CalendarWriter;
 use app\models\NotificationModel;
 use app\models\TermModel;
@@ -26,6 +27,12 @@ use InvalidArgumentException;
 //   preview()  POST /calendar/{term}/preview      what a change would do (nothing saved)
 //   save()     PUT  /calendar/{term}              apply it, if nothing changed since the preview
 // Body of preview / save: { start_date? (a draft), weeks: [{kind, name}], holidays: [{date, name}], token (save) }
+//
+// "New academic year" (AcademicYearImport): the next year's semesters, as
+// drafts, copied from last year or pasted from the issued calendar.
+//   newYearPreview()  POST /calendar/new-year/preview   what would be saved (nothing saved)
+//   newYearSave()     POST /calendar/new-year           save it as drafts, if nothing changed since
+// Body: { year: '2026/27', mode: 'copy'|'paste', source?, start? (copy), text? (paste), token (save) }
 class CalendarController extends Controller
 {
     use WorkloadGuards;
@@ -59,6 +66,7 @@ class CalendarController extends Controller
             'isCurrentTerm' => $term !== null && $term['status'] === 'published',
             'terms' => TermModel::all(true),
             'calendarData' => $term === null ? null : self::payload($term),
+            'newYear' => AcademicYearImport::defaults(),
         ]);
     }
 
@@ -107,7 +115,69 @@ class CalendarController extends Controller
         ]);
     }
 
+    /** POST /calendar/new-year/preview */
+    public function newYearPreview(Request $request, Response $response)
+    {
+        if (!$this->guardJson($response, 'position', 'coordinator', 'in_charge')) {
+            return;
+        }
+        try {
+            $plan = (new AcademicYearImport())->plan($request->getBody());
+        } catch (InvalidArgumentException $e) {
+            $response->json(['success' => false, 'message' => $e->getMessage()], 400);
+            return;
+        } catch (DomainException $e) {
+            $response->json(['success' => false, 'message' => $e->getMessage()], 409);
+            return;
+        } catch (\Throwable $e) {
+            error_log('CalendarController::newYearPreview: ' . $e->getMessage());
+            $response->json(['success' => false, 'message' => 'Could not read that. Nothing was changed.'], 500);
+            return;
+        }
+        $response->json(['success' => true, 'plan' => self::planOut($plan)]);
+    }
+
+    /** POST /calendar/new-year */
+    public function newYearSave(Request $request, Response $response)
+    {
+        if (!$this->guardJson($response, 'position', 'coordinator', 'in_charge')) {
+            return;
+        }
+        // One new year at a time: the overlap check reads the other terms
+        // (the (year, semester) key alone doesn't stop two years overlapping).
+        $got = Database::getConnection()->query("SELECT GET_LOCK('staffsync_new_year', 5)")->fetchColumn();
+        if ((int) $got !== 1) {
+            $response->json(['success' => false, 'message' => 'Someone else is setting up a year right now. Try again.'], 409);
+            return;
+        }
+        $body = $request->getBody();
+        try {
+            $plan = (new AcademicYearImport())->save($body, $this->text($body, 'token'), $_SESSION['staff_code']);
+        } catch (InvalidArgumentException $e) {
+            $response->json(['success' => false, 'message' => $e->getMessage()], 400);
+            return;
+        } catch (DomainException $e) {
+            $response->json(['success' => false, 'message' => $e->getMessage()], 409);
+            return;
+        } catch (\Throwable $e) {
+            error_log('CalendarController::newYearSave: ' . $e->getMessage());
+            $response->json(['success' => false, 'message' => 'Could not save the new year. Nothing was changed.'], 500);
+            return;
+        }
+        $response->json(['success' => true, 'plan' => self::planOut($plan)]);
+    }
+
     // --- internals -----------------------------------------------------------
+
+    /** The plan as the page needs it: without each semester's raw calendar. */
+    private static function planOut(array $plan): array
+    {
+        $plan['semesters'] = array_map(function ($s) {
+            unset($s['calendar']);
+            return $s;
+        }, $plan['semesters']);
+        return $plan;
+    }
 
     /** The term from the URL and the calendar from the body; answers 404 / 400 / 409 itself. */
     private function read(Request $request, Response $response, array $params): array
@@ -151,7 +221,8 @@ class CalendarController extends Controller
                 'start_date' => $term['start_date'], 'weeks' => $term['weeks'],
                 'end' => $term['end'], 'term_end' => $term['term_end'],
             ],
-            'weeks' => array_map(fn($w) => $w + ['locked' => $published && $w['to'] < $today], AcademicCalendar::weeks($term)),
+            // A week that has started (Monday before today) is locked, as in CalendarWriter::parse().
+            'weeks' => array_map(fn($w) => $w + ['locked' => $published && $w['from'] < $today], AcademicCalendar::weeks($term)),
             'holidays' => array_map(fn($d, $n) => ['date' => $d, 'name' => $n, 'locked' => $published && $d < $today],
                                     array_keys(AcademicCalendar::holidays($term)), AcademicCalendar::holidays($term)),
             'kinds' => array_intersect_key(AcademicCalendar::LABELS, array_flip(AcademicCalendar::WEEK_KINDS)),

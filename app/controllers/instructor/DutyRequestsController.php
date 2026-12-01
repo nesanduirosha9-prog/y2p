@@ -69,6 +69,7 @@ class DutyRequestsController extends Controller
         $q = $request->getQueryParams();
         $s = $this->findSession($response, strtoupper((string) ($q['course'] ?? '')), (string) ($q['day'] ?? ''), (string) ($q['start'] ?? ''));
         $lecturer = $this->requesterFor($response, $s['course']);
+        $this->insideTeachingDay($response, $s);
 
         // The session's dates: every such weekday from today to the end of
         // the teaching weeks that is a teaching day. A break, a vacation or a
@@ -130,6 +131,7 @@ class DutyRequestsController extends Controller
         $body = $request->getBody();
         $s = $this->findSession($response, strtoupper($this->text($body, 'course_code')), $this->text($body, 'day_of_week'), (string) ($body['start_hour'] ?? ''));
         $lecturer = $this->requesterFor($response, $s['course']);
+        $this->insideTeachingDay($response, $s);
 
         // Every check first; nothing is saved unless all of them pass.
         $category = $this->text($body, 'category');
@@ -298,6 +300,23 @@ class DutyRequestsController extends Controller
             'session_type'   => $row['session_type'],
             'room'           => $row['room_code'] ?? '',
         ];
+    }
+
+    /**
+     * A request copies the session's hours, and duties are booked inside the
+     * teaching day only (DutyModel::DAY_START .. DAY_END, as the
+     * duty_requests CHECK requires). A session outside it (the real time
+     * table has a 5-7 PM practical) gets a 409 that says so, instead of
+     * failing on the CHECK.
+     */
+    private function insideTeachingDay(Response $response, array $s): void
+    {
+        $end = $s['start_hour'] + $s['duration_hours'];
+        if ($s['start_hour'] < DutyModel::DAY_START || $end > DutyModel::DAY_END) {
+            $response->json(['success' => false, 'message' => sprintf(
+                'This session runs %d:00–%d:00, outside the teaching day (8:00–17:00): duties can only be booked inside it.',
+                $s['start_hour'], $end)], 409);
+        }
     }
 
     /**

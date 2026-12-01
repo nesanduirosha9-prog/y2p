@@ -1,5 +1,5 @@
 -- 043_duty_requests.sql — pending requests for the Coordinator's Duties tab,
--- each for a real timetable session (seed 016) on dates that session runs on,
+-- each for a real timetable session (seed 005) on dates that session runs on,
 -- with the people some of them named and the dates they ticked.
 --
 -- Dates are relative to this week's Monday (@mon) and fall in the NEXT weeks
@@ -7,15 +7,16 @@
 -- whatever day the database is seeded on. Keep every date on the session's
 -- weekday.
 --
---   r1  CS2201 Mon 8-10 lab (LAB-B)      practical   sent by its lecturer PRM
---       next Monday · 3 people, PRM named MAB and TSS
---   r2  IS1103 Fri 1-2 PM lab (LAB-C)    practical   sent by MAD, an instructor
---       of IS1103, ON BEHALF of the lecturer DLO
+--   r1  SCS2314 Tue 8-10 practical (LABA)  practical   sent by its lecturer PRM
+--       next Tuesday · 3 people, PRM named MAB and TSS
+--   r2  IS1210 Fri 1-3 PM practical (LABA) practical   sent by MAD, an instructor
+--       of IS1210, ON BEHALF of the lecturer PJO
 --       next Friday and the one after (two ticked dates) · 2 people, MYB named
---   r3  CS2203 Thu 10-11 tutorial        tutorial    sent by its lecturer DEP
---       next Thursday · 2 people, nobody named · "Two groups in parallel"
---   r4  CS1102 Tue 10-12 lecture (LT-301) assessment sent by its lecturer PJO
---       next Tuesday · 4 people, MNA and MEQ named (the course's instructors)
+--   r3  IS1208 Wed 1-3 PM tutorial (S203)  tutorial    sent by its lecturer DKA
+--       next Wednesday · 2 people, nobody named · "Two groups in parallel"
+--   r4  IS1213 Fri 10-12 lecture (S203)    assessment  sent by its lecturer PJO
+--       next Friday · 4 people, MNA and MEQ named (the course's instructors)
+-- (Lecturers are the demo accounts standing in for the real ones, seed 004.)
 --
 -- Times follow the teaching day (DutyModel): from 8 AM, ending by 5 PM, never
 -- through the 12-1 PM lunch break.
@@ -25,23 +26,23 @@
 DELETE FROM duty_requests;
 
 SET @mon = CURDATE() - INTERVAL WEEKDAY(CURDATE()) DAY;
--- Every row belongs to the CURRENT term, Semester 1 2025/26 (seed 030); the
+-- Every row belongs to the CURRENT term, Semester 2 2025/26 (seed 030); the
 -- archived 2024/25 term's rows are in seed 046.
-SET @term = (SELECT id FROM terms WHERE academic_year = '2025/26' AND semester = 1);
+SET @term = (SELECT id FROM terms WHERE academic_year = '2025/26' AND semester = 2);
 SET @r1 = UUID(), @r2 = UUID(), @r3 = UUID(), @r4 = UUID();
 
 INSERT INTO duty_requests
     (id, term_id, requester_code, sent_by_code, course_code, category, title, room_code, start_hour, duration_hours, headcount, note) VALUES
-    (@r1, @term, 'PRM', 'PRM', 'CS2201', 'practical',  'Data Structures Lab Test',   'LAB-B',  8,  2, 3, NULL),
-    (@r2, @term, 'DLO', 'MAD', 'IS1103', 'practical',  'Spreadsheet Lab Support',    'LAB-C',  13, 1, 2, NULL),
-    (@r3, @term, 'DEP', 'DEP', 'CS2203', 'tutorial',   'OS Tutorial Support',        NULL,     10, 1, 2, 'Two groups in parallel'),
-    (@r4, @term, 'PJO', 'PJO', 'CS1102', 'assessment', 'In-class Assessment',        'LT-301', 10, 2, 4, NULL);
+    (@r1, @term, 'PRM', 'PRM', 'SCS2314', 'practical',  'Middleware Lab Test',        'LABA',   8,  2, 3, NULL),
+    (@r2, @term, 'PJO', 'MAD', 'IS1210',  'practical',  'Database Lab Support',       'LABA',   13, 2, 2, NULL),
+    (@r3, @term, 'DKA', 'DKA', 'IS1208',  'tutorial',   'SAD Tutorial Support',       'S203',   13, 2, 2, 'Two groups in parallel'),
+    (@r4, @term, 'PJO', 'PJO', 'IS1213',  'assessment', 'In-class Assessment',        'S203',   10, 2, 4, NULL);
 
 INSERT INTO duty_request_dates (request_id, duty_date) VALUES
-    (@r1, @mon + INTERVAL 7 DAY),
+    (@r1, @mon + INTERVAL 8 DAY),
     (@r2, @mon + INTERVAL 11 DAY), (@r2, @mon + INTERVAL 18 DAY),
-    (@r3, @mon + INTERVAL 10 DAY),
-    (@r4, @mon + INTERVAL 8 DAY);
+    (@r3, @mon + INTERVAL 9 DAY),
+    (@r4, @mon + INTERVAL 11 DAY);
 
 INSERT INTO duty_request_staff (request_id, staff_code) VALUES
     (@r1, 'MAB'), (@r1, 'TSS'),

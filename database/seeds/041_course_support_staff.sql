@@ -1,25 +1,28 @@
 -- 041_course_support_staff.sql — who supports each course in the Workload
--- matrix (the spreadsheet's Instructor 1..8 columns). Every semester-1
+-- matrix (the spreadsheet's Instructor 1..8 columns). Every semester-2
 -- course is a row; its type and hours are seed 040's settings, else the
--- timetable (seed 016). What each person on a row earns for the semester
+-- timetable (seed 005). What each person on a row earns for the semester
 -- (WorkloadRules::hoursFor()):
 --
---   CS1101 Practicals 3 h/wk -> 45 h · CS1102 Coordination (Lecture) 2 h -> 30 h
---   CS1103 Tutorials 1 h -> 30 h     · CS2201 Practicals 2 h -> 30 h
---   CS2202 Practicals 1 h -> 15 h    · CS2203 Tutorials 2 h -> 60 h
---   IS1101 Assignment Marking 110 students -> 7 h · IS1103 Practicals 3 h -> 45 h
---   plus TSS, CS1102's TAL lecturer at 0.3: 27 h
+--   SCS1312 Practicals 4 h/wk -> 60 h · IS1213 Coordination (Lecture) 2 h -> 30 h
+--   IS1208 Tutorials 2 h -> 60 h      · SCS2315 Practicals 2 h (set) -> 30 h
+--   IS1214 Practicals 2 h -> 30 h     · SCS2312 Tutorials 2 h -> 60 h
+--   IS1209 Assignment Marking 110 students -> 7 h · IS1210 Practicals 2 h -> 30 h
+--   plus TSS, IS1213's TAL lecturer at 0.3: 27 h
 --
 -- The demo is deliberately uneven, to have something to show:
---   - four rows are full (CS1101 4/4, CS1102 2/2, CS2202 4/4, IS1103 4/4)
---     and four are short (CS1103 1/4, CS2201 3/5, CS2203 2/4, IS1101 1/2),
---     so "Suggest allocation" has gaps to fill; the courses with no
---     timetable sessions have nobody yet;
---   - semester loads: MKA 105, TMF/MEQ/MKO 90, MAB 75, MAD 52,
---     MEM/MYD/AMD/MYB 45, MNA 30, TSS 27, MAT 15; median 45 h. MKA, TMF,
---     MEQ, MKO and MAB are at or above 1.5 x median (overloaded) and MAT
---     and TSS at or below 0.6 x median (under-used), so there is load to
---     even out.
+--   - three rows are full (SCS1312 4/4, IS1213 2/2, IS1210 4/4) and five
+--     are short (IS1208 1/4, SCS2315 3/5, IS1214 3/4, SCS2312 2/4, IS1209
+--     1/2), so "Suggest allocation" has gaps to fill; the other courses
+--     have nobody yet;
+--   - semester loads: MKA 120, TMF/MAB/MEQ/MKO 90, MEM/MYD/AMD 60, MAD 37,
+--     MNA/MAT/MYB 30, TSS 27; median 60 h. MKA, TMF, MAB, MEQ and MKO are
+--     at or above 1.5 x median (overloaded) and MNA, MAT, MYB and TSS at or
+--     below 0.6 x median (under-used), so there is load to even out.
+--   - nobody is on two sessions at the same time: SCS1312 is Monday 8-12,
+--     SCS2315 all of Wednesday, SCS2312 Monday 10-12, IS1208 Wednesday 1-3,
+--     IS1214 Thursday 8-10, IS1210 Friday 1-3 (IS1213 is Coordination
+--     (Lecture): it attends no session).
 -- A Coordinator (MKA) is junior staff too, so they can be allocated.
 --
 -- The last two statements make course_staff's instructor rows match the
@@ -39,34 +42,33 @@
 -- row first.
 DELETE FROM course_support_staff;
 
--- Every row belongs to the CURRENT term, Semester 1 2025/26 (seed 030); the
+-- Every row belongs to the CURRENT term, Semester 2 2025/26 (seed 030); the
 -- archived 2024/25 term's rows are in seed 046.
-SET @term = (SELECT id FROM terms WHERE academic_year = '2025/26' AND semester = 1);
+SET @term = (SELECT id FROM terms WHERE academic_year = '2025/26' AND semester = 2);
 
 INSERT INTO course_support_staff (term_id, course_code, staff_code, note, assigned_by)
 SELECT @term, v.course, v.staff, v.note, 'MKA'
 FROM (
-              SELECT 'CS1101' AS course, 'MKA' AS staff, 'Lab Lead' AS note
-    UNION ALL SELECT 'CS1101', 'TMF', NULL
-    UNION ALL SELECT 'CS1101', 'MEM', NULL
-    UNION ALL SELECT 'CS1101', 'MAB', NULL
-    UNION ALL SELECT 'CS1102', 'MNA', NULL
-    UNION ALL SELECT 'CS1102', 'MEQ', NULL
-    UNION ALL SELECT 'CS1103', 'MYD', NULL
-    UNION ALL SELECT 'CS2201', 'MAB', 'Lab Lead'
-    UNION ALL SELECT 'CS2201', 'MKO', NULL
-    UNION ALL SELECT 'CS2201', 'AMD', NULL
-    UNION ALL SELECT 'CS2202', 'MYD', NULL
-    UNION ALL SELECT 'CS2202', 'AMD', NULL
-    UNION ALL SELECT 'CS2202', 'MAT', NULL
-    UNION ALL SELECT 'CS2202', 'MKA', NULL
-    UNION ALL SELECT 'CS2203', 'MKO', NULL
-    UNION ALL SELECT 'CS2203', 'MEQ', NULL
-    UNION ALL SELECT 'IS1101', 'MAD', NULL
-    UNION ALL SELECT 'IS1103', 'MYB', NULL
-    UNION ALL SELECT 'IS1103', 'TMF', NULL
-    UNION ALL SELECT 'IS1103', 'MAD', NULL
-    UNION ALL SELECT 'IS1103', 'MKA', NULL
+              SELECT 'SCS1312' AS course, 'MKA' AS staff, 'Lab Lead' AS note
+    UNION ALL SELECT 'SCS1312', 'TMF', NULL
+    UNION ALL SELECT 'SCS1312', 'MEM', NULL
+    UNION ALL SELECT 'SCS1312', 'MAB', NULL
+    UNION ALL SELECT 'IS1213',  'MNA', NULL
+    UNION ALL SELECT 'IS1213',  'MEQ', NULL
+    UNION ALL SELECT 'IS1208',  'MYD', NULL
+    UNION ALL SELECT 'SCS2315', 'MAB', 'Lab Lead'
+    UNION ALL SELECT 'SCS2315', 'MKO', NULL
+    UNION ALL SELECT 'SCS2315', 'AMD', NULL
+    UNION ALL SELECT 'IS1214',  'AMD', NULL
+    UNION ALL SELECT 'IS1214',  'MAT', NULL
+    UNION ALL SELECT 'IS1214',  'MKA', NULL
+    UNION ALL SELECT 'SCS2312', 'MKO', NULL
+    UNION ALL SELECT 'SCS2312', 'MEQ', NULL
+    UNION ALL SELECT 'IS1209',  'MAD', NULL
+    UNION ALL SELECT 'IS1210',  'MYB', NULL
+    UNION ALL SELECT 'IS1210',  'TMF', NULL
+    UNION ALL SELECT 'IS1210',  'MAD', NULL
+    UNION ALL SELECT 'IS1210',  'MKA', NULL
 ) AS v
 JOIN staff s ON s.code = v.staff;
 

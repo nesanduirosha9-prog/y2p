@@ -3,8 +3,8 @@
 -- timetable_sessions (one row per week of term, not one per session).
 
 INSERT IGNORE INTO assignments (room_code, day_of_week, start_hour, week_num, title) VALUES
-    ('LAB-A',    'mon', 8, 1, 'Setting up the development environment'),
-    ('LAB-A',    'mon', 8, 2, 'Variables, types, and basic I/O'),
-    ('LAB-A',    'mon', 8, 3, 'Control flow and loops'),
-    ('LT-301',   'tue', 10, 1, 'Propositional logic'),
-    ('LT-301',   'tue', 10, 2, 'Predicate logic and proofs');
+    ('LABA',     'mon', 8, 1, 'The shell and system calls'),
+    ('LABA',     'mon', 8, 2, 'Processes and fork()'),
+    ('LABA',     'mon', 8, 3, 'Threads and synchronisation'),
+    ('S104',     'tue', 10, 1, 'Asymptotic notation'),
+    ('S104',     'tue', 10, 2, 'Divide and conquer');
