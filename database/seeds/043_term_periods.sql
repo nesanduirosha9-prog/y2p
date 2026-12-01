@@ -24,7 +24,7 @@ SET @s124 = '00000000-0000-4000-8000-000000202511',   -- Semester 1 2024/25 (arc
     @s125 = '00000000-0000-4000-8000-000000202611',   -- Semester 1 2025/26 (published)
     @s225 = '00000000-0000-4000-8000-000000202612';   -- Semester 2 2025/26 (draft)
 
-INSERT INTO term_periods (id, term_id, from_date, to_date, kind, name)
+INSERT INTO term_periods (id, term_id, from_date, `to_date`, kind, name)
 SELECT UUID(), t, f, e, k, n FROM (
     -- Semester 1 2024/25 (assumed): 7 + 8 teaching weeks
               SELECT @s124 AS t, DATE('2025-05-26') AS f, DATE('2025-07-13') AS e, 'teaching' AS k, NULL AS n

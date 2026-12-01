@@ -253,7 +253,7 @@ class TimetableController extends Controller
     $body = $request->getBody();
     $staffCode = $_SESSION['staff_code'] ?? null;
 
-    if (empty($body['request_id']) || !is_numeric($body['request_id'])) {
+    if (!self::isUuid($body['request_id'] ?? null)) {
         http_response_code(400);
 
         return json_encode([
@@ -263,7 +263,7 @@ class TimetableController extends Controller
     }
 
     $updateData = [
-        'request_id'         => (int) $body['request_id'],
+        'request_id'         => $body['request_id'],
         'requester_code'     => $staffCode,
         'for_how_many_weeks' => isset($body['for_how_many_weeks']) ? (int) $body['for_how_many_weeks'] : null,
         'description'        => array_key_exists('description', $body) ? $body['description'] : null,
@@ -325,7 +325,7 @@ class TimetableController extends Controller
     $body = $request->getBody();
     $staffCode = $_SESSION['staff_code'] ?? null;
 
-    if (empty($body['request_id']) || !is_numeric($body['request_id'])) {
+    if (!self::isUuid($body['request_id'] ?? null)) {
         http_response_code(400);
 
         return json_encode([
@@ -335,7 +335,7 @@ class TimetableController extends Controller
     }
 
     $deleteData = [
-        'request_id'     => (int) $body['request_id'],
+        'request_id'     => $body['request_id'],
         'requester_code' => $staffCode,
     ];
 
@@ -374,5 +374,12 @@ class TimetableController extends Controller
         'status' => 'error',
         'message' => 'Failed to delete schedule request'
     ]);
+    }
+
+    /** True if $value looks like a UUID (schedule request ids, migration 050). */
+    private static function isUuid($value): bool
+    {
+        return is_string($value)
+            && preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $value) === 1;
     }
 }

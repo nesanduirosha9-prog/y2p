@@ -3,6 +3,7 @@
 namespace app\models;
 
 use app\core\Database;
+use app\core\Uuid;
 use PDO;
 
 // TimetableSessionModel: reads/writes the scheduled class sessions that
@@ -116,27 +117,36 @@ class TimetableSessionModel
     {
     $pdo = Database::getConnection();
 
+    // A request belongs to the current (published) term; with none, there is
+    // nothing to request slots in.
+    $termId = TermModel::current()['id'] ?? null;
+    if ($termId === null) {
+        error_log("Failed to create schedule request: no published term");
+        return false;
+    }
+
     try {
         // Begin transaction to ensure both parent request and child slots are saved together
         $pdo->beginTransaction();
 
-        // 1. Insert the main request
+        // 1. Insert the main request, with a generated UUID as its id
+        $requestId = Uuid::v4();
         $stmt = $pdo->prepare(
             "INSERT INTO timetable_schedule_requests
-                (course_code, requester_code, for_how_many_weeks, description)
+                (id, term_id, course_code, requester_code, session_type, for_how_many_weeks, description)
              VALUES
-                (:course_code, :requester_code, :for_how_many_weeks, :description)"
+                (:id, :term_id, :course_code, :requester_code, :session_type, :for_how_many_weeks, :description)"
         );
 
         $stmt->execute([
+            'id'                 => $requestId,
+            'term_id'            => $termId,
+            'session_type'       => $data['session_type'] ?? 'lecture',
             'course_code'        => $data['course_code'],
             'requester_code'     => $data['requester_code'],
             'for_how_many_weeks' => $data['for_how_many_weeks'],
             'description'        => $data['description'] ?? null,
         ]);
-
-        // Retrieve the newly generated request ID
-        $requestId = $pdo->lastInsertId();
 
         // 2. Insert all the associated slots
         $slotStmt = $pdo->prepare(
@@ -177,7 +187,13 @@ class TimetableSessionModel
     {
     $pdo = \app\core\Database::getConnection();
 
-    // Fetch both pending and approved requests.
+    // This person's requests in the current term (pending, approved and
+    // rejected; withdrawn ones are left out). No published term -> none.
+    $termId = TermModel::current()['id'] ?? null;
+    if ($termId === null) {
+        return [];
+    }
+
     $stmt = $pdo->prepare("
         SELECT 
             r.course_code AS course_code,
@@ -192,11 +208,14 @@ class TimetableSessionModel
         JOIN timetable_schedule_request_slots s 
             ON r.id = s.request_id
         WHERE r.requester_code = :staff_code
+          AND r.term_id = :term_id
+          AND r.status <> 'cancelled'
         ORDER BY s.day_of_week, s.start_hour
     ");
 
     $stmt->execute([
-        'staff_code' => $staffCode
+        'staff_code' => $staffCode,
+        'term_id'    => $termId,
     ]);
 
     return $stmt->fetchAll(\PDO::FETCH_ASSOC);

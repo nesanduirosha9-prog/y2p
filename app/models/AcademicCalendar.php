@@ -84,7 +84,7 @@ class AcademicCalendar
             self::$rows = [];
             try {
                 $stmt = Database::getConnection()->query(
-                    "SELECT term_id, from_date, to_date, kind, name, created_by, created_at
+                    "SELECT term_id, from_date, `to_date`, kind, name, created_by, created_at
                      FROM term_periods ORDER BY from_date, kind"
                 );
                 foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {

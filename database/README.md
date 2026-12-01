@@ -102,6 +102,8 @@ header comment for the reasoning behind its specific key.
 | `duty_assignments` | `047_create_duty_assignments.sql` | Who is on each duty and how (auto / requested / manual / cover / replacement); PK `(duty_id, staff_code)` |
 | `allocation_log` | `048_create_allocation_log.sql` | Append-only Workload history with snapshot names (no FK to courses/duties); PK is a UUID |
 | `duty_request_dates` | `049_create_duty_request_dates.sql` | The dates ticked on a duty request (one row each); PK `(request_id, duty_date)` |
+| `timetable_schedule_requests` | `050_create_schedule_requests.sql` | A staff member asks for weekly timetable slots for a course; the Coordinator approves or rejects. UUID PK, `term_id` (RESTRICT), session type, weeks, status (pending / approved / rejected / cancelled) and the decision (`decided_by`, `decided_at`, `decision_note`). Moved out of 005, which had them appended with INT ids |
+| `timetable_schedule_request_slots` | `050_create_schedule_requests.sql` | The weekly slots of a schedule request; PK `(request_id, day_of_week, start_hour)`, hours 8 AM to 5 PM |
 
 Every Timetable Officer screen reads from these tables — there is no
 hardcoded sample data in those controllers. The screens render fine against
