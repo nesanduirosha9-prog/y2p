@@ -1,5 +1,5 @@
--- 050_work_reports.sql
--- Monthly work reports (migrations 050, 051) for the current term,
+-- 060_work_reports.sql
+-- Monthly work reports (migrations 060, 061) for the current term,
 -- Semester 2 2025/26 (from Mon 5 Oct 2026). The demo date is Wed 2 Dec 2026,
 -- so October and November are the months written so far:
 --   SCS1312 (DSC): MAB October evaluated; MAB, MKA November submitted; TMF November draft

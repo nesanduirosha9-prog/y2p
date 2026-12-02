@@ -1,5 +1,5 @@
--- 051_create_work_report_items.sql
--- The lines of a monthly work report (050), in the instructor's order
+-- 061_create_work_report_items.sql
+-- The lines of a monthly work report (060), in the instructor's order
 -- (position 1, 2, …), e.g. "Ran the Week 6 lab on linked lists".
 --
 -- acknowledged is NULL until the report is evaluated; then 1 (the lecturer

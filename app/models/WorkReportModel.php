@@ -13,7 +13,7 @@ use PDO;
 //
 // Once a month an instructor lists, per course they support, the work they
 // did and submits it. A lecturer of the course ticks what they acknowledge
-// and writes one comment. Tables 050 work_reports and 051 work_report_items.
+// and writes one comment. Tables 060 work_reports and 061 work_report_items.
 //
 // Who sees what (every reader goes through one of these):
 //   forInstructor()  the instructor: their items and the status, NEVER the
@@ -30,7 +30,7 @@ use PDO;
 class WorkReportModel
 {
     public const MAX_ITEMS  = 30;
-    public const MAX_LENGTH = 500;     // one item, as the column (051)
+    public const MAX_LENGTH = 500;     // one item, as the column (061)
     public const MAX_COMMENT = 2000;
 
     // ------------------------------------------------------------------

@@ -1,4 +1,4 @@
--- 050_create_work_reports.sql
+-- 060_create_work_reports.sql
 -- Monthly work reports (Phase 9 step 4; replaces the weekly star ratings,
 -- decided 2026-11-30). Once a month an instructor lists, per course they
 -- support, the work they did that month and submits it; a lecturer of the
@@ -12,7 +12,8 @@
 --                       evaluated_at, comment); nothing changes after this
 --   month    'YYYY-MM' of the work, from the term's first month to its term_end
 --
--- 050–051 are Part 4's numbers: Part 1 builds the evaluations since 2026-11-30.
+-- 060–061: Part 1 builds the evaluations since 2026-11-30. Moved out of 050–059
+-- (Part 4's block), where the timetable's schedule requests now are.
 -- term_id RESTRICT, like Part 1's other term tables: a term with reports is
 -- never deleted. Deleting a course or a person takes their reports with them
 -- (CASCADE, as duties 046); a deleted evaluator leaves the report evaluated.
