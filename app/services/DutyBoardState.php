@@ -2,6 +2,7 @@
 
 namespace app\services;
 
+use app\core\Database;
 use app\core\WorkloadPrototypeData;
 use app\models\DutyModel;
 use app\models\DutyRequestModel;
@@ -14,7 +15,11 @@ use app\models\DutyRequestModel;
 //   covers     per duty: for each of those people, the leave cover who can
 //              take their place, if there is one
 //   checks     per pending request, per date: "Can we fill it?" (how many
-//              would be filled, and which named people cannot do it)
+//              would be filled, which named people cannot do it, and whether
+//              its room is still free). A grouped request's groups are
+//              checked TOGETHER, as Approve books them: groups at the same
+//              hour can't share people, so three groups of 2 with only 4
+//              people free show 2, 2 and 0, not "fills all" three times.
 //   candidates one duty's "Add staff" list: everyone, with every reason the
 //              allocator would skip them, and their duties that week
 //
@@ -47,7 +52,7 @@ class DutyBoardState
      * The rule-driven state of the whole board, for the page:
      *   ['problems' => [duty id => [code => why]],
      *    'covers'   => [duty id => [code => cover code]],   only usable covers
-     *    'checks'   => [request id => [['date', 'fatal', 'filled', 'problems' => [['code', 'why']]], …]]]
+     *    'checks'   => [request id => [['date', 'fatal', 'filled', 'problems' => [['code', 'why']], 'room'], …]]]
      * Empty lists are sent as {} (objects), so the page can always look a
      * key up.
      */
@@ -76,42 +81,72 @@ class DutyBoardState
             $covers[$d['id']] = (object) $c;
         }
 
-        $checks = [];
+        // A request alone, or every group of a grouped one together.
+        $bundles = [];
         foreach ($requests as $r) {
-            $checks[$r['id']] = self::check($alloc, $r);
+            $bundles[$r['group_id'] ?? $r['id']][] = $r;
+        }
+        $pdo    = Database::getConnection();
+        $checks = [];
+        foreach ($bundles as $members) {
+            usort($members, fn($a, $b) => ($a['group_no'] ?? 0) <=> ($b['group_no'] ?? 0));
+            $checks += self::check($alloc, $pdo, $members);
         }
 
         return ['problems' => (object) $problems, 'covers' => (object) $covers, 'checks' => (object) $checks];
     }
 
     /**
-     * "Can we fill it?" for one request, one entry per date it asks for: a
-     * probe duty with the named people already on it goes through the
-     * allocator, exactly as Approve will run it.
+     * "Can we fill it?" for one request, or for every group of a grouped
+     * request together ($members, in group order). Read-only: it works on a
+     * COPY of the allocator, in Approve's two passes:
+     *   1. every member's probe duty per date, with its named people on it,
+     *      so nobody named for one group is picked for another at that hour;
+     *   2. per member and date, the allocator picks the open places, and the
+     *      picks go onto the copy, so the next group sees them as booked.
+     * Answers [request id => [one entry per date]]:
      *   filled   the named people who can do it + the people it would pick
      *   problems the named people who cannot, with the first reason
      *   fatal    the allocator's refusal (a weekend), or null
+     *   room     why the request's room is no longer free that date, or null
+     *            (RequestRoomCheck, the check Approve runs)
      */
-    private static function check(DutyAllocator $alloc, array $r): array
+    private static function check(DutyAllocator $alloc, \PDO $pdo, array $members): array
     {
-        $named = $r['requested_staff'];
+        $sim = clone $alloc;   // only arrays inside: a full, independent copy
+        $id  = fn($r, $date) => '_probe_' . $r['id'] . '_' . $date;
+        foreach ($members as $r) {
+            foreach ($r['dates'] as $date) {
+                $sim->addDuty(['id' => $id($r, $date), 'date' => $date, 'slots' => $r['slots'],
+                               'headcount' => $r['headcount'], 'assigned' => $r['requested_staff']]);
+            }
+        }
+
         $out = [];
-        foreach ($r['dates'] as $date) {
-            $probe  = ['id' => '_probe', 'date' => $date, 'slots' => $r['slots'], 'headcount' => $r['headcount'], 'assigned' => $named];
-            $result = $alloc->evaluate($probe);
-            if ($result['fatal']) {
-                $out[] = ['date' => $date, 'fatal' => $result['fatal'], 'filled' => 0, 'problems' => []];
-                continue;
-            }
-            $problems = [];
-            foreach ($named as $code) {
-                $why = $alloc->reasonsAgainst($code, $probe)[0] ?? null;
-                if ($why !== null) {
-                    $problems[] = ['code' => $code, 'why' => $why];
+        foreach ($members as $r) {
+            $named = $r['requested_staff'];
+            $out[$r['id']] = [];
+            foreach ($r['dates'] as $date) {
+                $room   = RequestRoomCheck::problem($pdo, ['dates' => [$date]] + $r);
+                $probe  = $sim->duty($id($r, $date));
+                $result = $sim->evaluate($probe);
+                if ($result['fatal']) {
+                    $out[$r['id']][] = ['date' => $date, 'fatal' => $result['fatal'], 'filled' => 0, 'problems' => [], 'room' => $room];
+                    continue;
                 }
+                $problems = [];
+                foreach ($named as $code) {
+                    $why = $sim->reasonsAgainst($code, $probe)[0] ?? null;
+                    if ($why !== null) {
+                        $problems[] = ['code' => $code, 'why' => $why];
+                    }
+                }
+                foreach ($result['picked'] as $code) {
+                    $sim->apply($probe['id'], $code);
+                }
+                $out[$r['id']][] = ['date' => $date, 'fatal' => null, 'problems' => $problems, 'room' => $room,
+                                    'filled' => count($named) - count($problems) + count($result['picked'])];
             }
-            $out[] = ['date' => $date, 'fatal' => null, 'problems' => $problems,
-                      'filled' => count($named) - count($problems) + count($result['picked'])];
         }
         return $out;
     }

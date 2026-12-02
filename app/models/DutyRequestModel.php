@@ -65,7 +65,8 @@ class DutyRequestModel
      *    'category' => 'practical', 'title' => '…', 'room' => 'LAB-B' or '',
      *    'start_hour' => 8, 'duration_hours' => 2, 'headcount' => 3, 'note' => '',
      *    optional, for the Assign Staff bar (migration 051):
-     *    'kind' => 'session' | 'extra', 'group_id' => '…', 'group_no' => 2, 'group_size' => 54]
+     *    'kind' => 'session' | 'extra', 'group_id' => '…', 'group_no' => 2, 'group_size' => 54,
+     *    and (migration 067) 'seating' => 'full' | 'half', 'session_day' => 'tue', 'session_start' => 8]
      * The controller has checked every value first. The request goes into
      * the CURRENT term.
      * @throws \DomainException no published term
@@ -78,10 +79,10 @@ class DutyRequestModel
         $id = Uuid::v4();
         $pdo->prepare(
             "INSERT INTO duty_requests (id, term_id, requester_code, sent_by_code, course_code, category, kind,
-                                        group_id, group_no, group_size, title, room_code,
+                                        group_id, group_no, group_size, seating, session_day, session_start, title, room_code,
                                         start_hour, duration_hours, headcount, note)
              VALUES (:id, :term, :requester, :sent_by, :course, :category, :kind,
-                     :group_id, :group_no, :group_size, :title, :room,
+                     :group_id, :group_no, :group_size, :seating, :session_day, :session_start, :title, :room,
                      :start, :duration, :headcount, :note)"
         )->execute([
             'id'        => $id,
@@ -94,6 +95,9 @@ class DutyRequestModel
             'group_id'   => $r['group_id'] ?? null,
             'group_no'   => $r['group_no'] ?? null,
             'group_size' => $r['group_size'] ?? null,
+            'seating'       => $r['seating'] ?? null,
+            'session_day'   => $r['session_day'] ?? null,
+            'session_start' => $r['session_start'] ?? null,
             'title'     => $r['title'],
             'room'      => $r['room'] === '' ? null : $r['room'],
             'start'     => $r['start_hour'],
@@ -262,6 +266,11 @@ class DutyRequestModel
         $stmt = $pdo->prepare(
             "SELECT q.id, q.requester_code, r.name AS requester_name, q.sent_by_code, sb.name AS sent_by_name,
                     q.course_code, c.title AS course_name, q.category, q.kind, q.group_id, q.group_no, q.group_size,
+                    q.seating, q.session_day, q.session_start,
+                    (SELECT MIN(cs.duration_hours) FROM course_sessions cs WHERE cs.course_code = q.course_code
+                       AND cs.day_of_week = q.session_day AND cs.start_hour = q.session_start AND cs.semester = c.semester) AS session_len,
+                    (SELECT MIN(cs.room_code) FROM course_sessions cs WHERE cs.course_code = q.course_code
+                       AND cs.day_of_week = q.session_day AND cs.start_hour = q.session_start AND cs.semester = c.semester) AS session_room,
                     (SELECT COUNT(*) FROM duty_requests g WHERE g.group_id = q.group_id) AS group_count,
                     q.title, q.room_code,
                     q.start_hour, q.duration_hours, q.headcount, q.note, q.status, q.decision_note,
@@ -335,6 +344,13 @@ class DutyRequestModel
                 'group_no'        => $r['group_no'] === null ? null : (int) $r['group_no'],
                 'group_count'     => $r['group_id'] === null ? 1 : (int) $r['group_count'],
                 'group_size'      => $r['group_size'] === null ? null : (int) $r['group_size'],
+                'seating'         => $r['seating'],                        // 'full' | 'half' | null (before 067)
+                // The timetable session it was asked from (067), with that
+                // session's own hours and room; null if unknown or gone.
+                'session'         => $r['session_day'] === null || $r['session_len'] === null ? null : [
+                    'day' => $r['session_day'], 'start_hour' => (int) $r['session_start'],
+                    'duration_hours' => (int) $r['session_len'], 'room' => $r['session_room'] ?? '',
+                ],
                 'duty'            => $r['title'],
                 'room'            => $r['room_code'] ?? '',
                 'dates'           => $myDates,

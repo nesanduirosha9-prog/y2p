@@ -10,8 +10,63 @@
     const { DATA, applyServer, closeModal, confirmThen, dayName, el, esc, openModal, pending, prettyDate, render, sendJson, showAllocationResult, staffByCode } = DS;
 
     // The requests still waiting, and the ones ticked for a batch Approve.
+    // A grouped request's rows stay together, in group order, where its
+    // first row falls (the server sorts by date and hour, which can put
+    // another request between two groups at different times).
     let requests = DATA.requests.map(r => Object.assign({}, r));
+    const bundle = r => r.group_id || r.id;
+    const firstAt = {};
+    requests.forEach((r, i) => { if (!(bundle(r) in firstAt)) firstAt[bundle(r)] = i; });
+    requests.sort((a, b) => firstAt[bundle(a)] - firstAt[bundle(b)] || (a.group_no || 0) - (b.group_no || 0));
     const selected = new Set();
+
+    // Every row of the request(s) these ids belong to: approving or
+    // rejecting one group does the same to all of them.
+    const withGroups = ids => {
+        const groups = new Set(requests.filter(r => ids.includes(r.id) && r.group_id).map(r => r.group_id));
+        return requests.filter(r => ids.includes(r.id) || (r.group_id && groups.has(r.group_id)));
+    };
+
+    /**
+     * One line about the whole request on a group's rows: how many students
+     * and staff in all, at how many times, and the warning the sender saw
+     * in the popup when an assessment is split over several times (the
+     * groups could pass the questions on).
+     */
+    const hr = h => (h % 12 === 0 ? 12 : h % 12) + (h >= 12 ? ' PM' : ' AM');
+    const span = (s, l) => hr(s) + '–' + hr(s + l);
+    const DAY = { mon: 'Mon', tue: 'Tue', wed: 'Wed', thu: 'Thu', fri: 'Fri' };
+
+    /**
+     * Where the request came from, as the sender saw it (067): the session
+     * they clicked and, for staff for that session itself, what differs from
+     * it (a longer period, another room because its own was taken for the
+     * extra hours); half seats when the groups were placed with spaced
+     * seating. '' for a request sent before 067 or from the older panel.
+     */
+    function context(r) {
+        const out = [];
+        const s = r.session;
+        if (s) {
+            out.push((r.kind === 'extra' ? 'Asked from the ' : 'For the ') + DAY[s.day] + ' ' + hr(s.start_hour) + ' session (' + span(s.start_hour, s.duration_hours) + (s.room ? ', ' + s.room : '') + ')');
+            if (r.kind === 'session' && !r.group_id) {
+                if (r.start_hour !== s.start_hour || r.duration_hours !== s.duration_hours) out.push('staff needed ' + span(r.start_hour, r.duration_hours));
+                if (s.room && r.room && r.room !== s.room) out.push('in ' + r.room + ': ' + s.room + ' was taken for the extra time');
+            }
+        }
+        if (r.seating === 'half') out.push('half seats (spaced)');
+        return out.length ? '<p class="page-head-sub" style="margin:2px 0 0;">' + esc(out.join(' · ')) + '</p>' : '';
+    }
+
+    function groupSummary(r) {
+        const rows = requests.filter(x => x.group_id === r.group_id);
+        const students = rows.reduce((t, x) => t + (x.group_size || 0), 0);
+        const staff = rows.reduce((t, x) => t + x.headcount, 0);
+        const times = new Set(rows.map(x => x.date + ' ' + x.start_hour)).size;
+        return `<p class="page-head-sub" style="margin:2px 0 0;">In all: ${students ? students + ' students · ' : ''}${staff} staff · ${times === 1 ? 'one time' : times + ' times'}</p>`
+            + (r.category === 'assessment' && times > 1
+                ? '<p class="sched-req-issue" title="Groups at different times could pass the questions on">Assessment split over ' + times + ' times</p>' : '');
+    }
 
     /**
      * Can this request be staffed, week by week? For every date it runs on:
@@ -35,11 +90,21 @@
             const open = Math.max(0, r.headcount - named.length);
             const fatal = weeks.find(w => w.fatal);
             const short = weeks.filter(w => w.filled < r.headcount);
+            // A room taken since it was sent (the check Approve runs). For a
+            // group, any group's room skips the whole request at Approve.
+            const ownRoom = weeks.find(w => w.room);
+            const groupRoom = !ownRoom && r.group_id
+                ? requests.filter(x => x.group_id === r.group_id && x.id !== r.id).map(x => (checkRequest(x) || []).find(w => w.room)).find(Boolean)
+                : null;
 
             const verdict = gone
                 ? '<span class="pill pill-muted" title="Approved, rejected or withdrawn since this page loaded">Already decided: reload</span>'
                 : fatal
                 ? `<span class="pill pill-danger" title="${esc(fatal.fatal)}">${/weekend/i.test(fatal.fatal) ? 'Weekend' : 'Not a working day'}</span>`
+                : ownRoom
+                ? `<span class="pill pill-danger" title="${esc(ownRoom.room)}. Approve will skip the whole request.">Room taken</span>`
+                : groupRoom
+                ? `<span class="pill pill-danger" title="${esc(groupRoom.room)}. Approve will skip the whole request.">Another group's room taken</span>`
                 : !short.length
                     ? `<span class="pill pill-active">${n > 1 ? 'Fills all ' + n + ' dates' : 'Fills all ' + r.headcount}</span>`
                     : n > 1
@@ -77,7 +142,8 @@
                         ${r.kind === 'extra' ? '<span class="sched-req-cat" title="An extra sitting this week, outside the timetable">Extra session</span>' : ''}
                         <p class="page-head-sub" style="margin:2px 0 0;">${esc(r.duty)}${r.room ? ` · <span style="white-space:nowrap;">${esc(r.room)}</span>` : ''}</p>
                         ${extra ? `<p class="sched-req-extra" title="The Coordinator has already put ${r.on_course} instructor(s) on ${esc(r.course)}">More people for an existing duty</p>` : ''}
-                        ${r.group_id ? `<p class="sched-req-extra" title="Approving or rejecting one group does the same to all ${r.group_count}">Group ${r.group_no} of ${r.group_count}${r.group_size ? ' · ' + r.group_size + ' students' : ''}</p>` : ''}
+                        ${r.group_id ? `<p class="sched-req-extra" title="Approving or rejecting one group does the same to all ${r.group_count}">Group ${r.group_no} of ${r.group_count}${r.group_size ? ' · ' + r.group_size + ' students' : ''}</p>${groupSummary(r)}`
+                            : r.group_size ? `<p class="page-head-sub" style="margin:2px 0 0;">${r.group_size} students</p>` : ''}${context(r)}${ownRoom && !gone ? `<p class="sched-req-issue">${esc(ownRoom.room)}</p>` : ''}
                         ${r.note ? `<p class="sched-req-note">${esc(r.note)}</p>` : ''}
                     </td>
                     <td>
@@ -126,11 +192,14 @@
      * open places, and tells the lecturer and everyone allocated.
      */
     function approve(ids) {
-        const list = requests.filter(r => ids.includes(r.id));
+        // Every group of a grouped request: the server approves them all, so
+        // the count says so (before: clicking group 1 of 3 said "1 duty").
+        const list = withGroups(ids);
         if (!list.length) return;
         const sessions = list.reduce((n, r) => n + Math.max(1, r.weeks || 1), 0);
-        const title = list.length === 1 ? 'Approve this request?' : 'Approve ' + list.length + ' requests?';
-        const message = list.map(r => r.duty + ' (' + r.course + ')').join(', ') +
+        const asked = new Set(list.map(bundle)).size;
+        const title = asked === 1 ? 'Approve this request?' : 'Approve ' + asked + ' requests?';
+        const message = [...new Set(list.map(r => r.duty + ' (' + r.course + ')' + (r.group_id ? ', ' + r.group_count + ' groups' : '')))].join(', ') +
             '\n\nThis creates ' + sessions + ' dut' + (sessions === 1 ? 'y' : 'ies') +
             ', puts the named staff on them and allocates the open places. The lecturer and everyone allocated are told.';
 

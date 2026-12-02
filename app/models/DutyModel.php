@@ -207,11 +207,14 @@ class DutyModel
             "SELECT d.id, d.request_id, d.schedule_request_id, d.requester_code, r.name AS requester_name,
                     d.course_code, c.title AS course_name, d.title, d.room_code,
                     d.duty_date, d.start_hour, d.duration_hours, d.headcount,
-                    d.week_no, d.weeks, d.term_id, t.academic_year, t.semester
+                    d.week_no, d.weeks, d.term_id, t.academic_year, t.semester,
+                    q.group_no, q.group_size,
+                    (SELECT COUNT(*) FROM duty_requests g WHERE g.group_id = q.group_id) AS group_count
              FROM duties d
              JOIN courses c ON c.code = d.course_code
              JOIN staff   r ON r.code = d.requester_code
              JOIN terms   t ON t.id = d.term_id
+             LEFT JOIN duty_requests q ON q.id = d.request_id
              WHERE $where
              ORDER BY d.duty_date, d.start_hour, d.id"
         );
@@ -273,6 +276,11 @@ class DutyModel
                 // Set when it is a week of an approved extra session
                 // (schedule request, 065): the requester teaches it.
                 'session_request' => $r['schedule_request_id'],
+                // Made from one group of a split class (duty_requests 051):
+                // ['no' => 2, 'of' => 3, 'size' => 30], drawn "G2/3" on the
+                // card. Null for anything else.
+                'group'          => $r['group_no'] === null ? null
+                    : ['no' => (int) $r['group_no'], 'of' => (int) $r['group_count'], 'size' => $r['group_size'] === null ? null : (int) $r['group_size']],
                 'term_id'        => $r['term_id'],
                 'term_label'     => TermModel::label($r),
             ];

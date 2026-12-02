@@ -341,7 +341,10 @@
         }).join('');
         // An extra session (approved schedule request) counts teaching weeks.
         const extra = !!d.session_request;
-        const where = [d.room, d.weeks > 1 ? (extra ? 'week ' : 'date ') + d.week_no + ' of ' + d.weeks : ''].filter(Boolean).join(' · ');
+        // One group of a split class: "G2/3 · 30 students", so the groups'
+        // rows (same title, different rooms) can be told apart.
+        const group = d.group ? 'G' + d.group.no + '/' + d.group.of + (d.group.size ? ' · ' + d.group.size + ' students' : '') : '';
+        const where = [d.room, group, d.weeks > 1 ? (extra ? 'week ' : 'date ') + d.week_no + ' of ' + d.weeks : ''].filter(Boolean).join(' · ');
 
         // The board shows no past duties; this stays as a safety net.
         const past = isPast(d);

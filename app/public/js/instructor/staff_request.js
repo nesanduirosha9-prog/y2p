@@ -51,6 +51,7 @@
         ready: false,      // OK pressed: something is drawn and can be sent
         tab: 0,
         busy: false,
+        studentsSet: false, // the sender typed the class size (needed when the course has no student count)
     };
 
     document.addEventListener('weekChanged', e => {
@@ -98,7 +99,7 @@
 
     function clearSession() {
         if (st.block) st.block.classList.remove('sr-selected');
-        Object.assign(st, { block: null, sess: null, settings: null, plan: null, idx: 0, picks: {}, ready: false, tab: 0 });
+        Object.assign(st, { block: null, sess: null, settings: null, plan: null, idx: 0, picks: {}, ready: false, tab: 0, studentsSet: false });
         clearDrawing();
     }
     function reset() { clearSession(); st.open = false; st.mode = ''; closeModal(); drawBar(); }
@@ -155,6 +156,9 @@
     const isSingle = () => st.plan && st.plan.single && st.settings.groups === 1 && st.mode === 'session';
     const usable = () => isSingle() ? !st.plan.single.why : (st.plan && st.plan.options.length > 0);
     const dateOf = day => ((st.plan.week || []).find(w => w.day === day) || {}).date || '';
+    // The course has no student count (G6): the form would say 1 student,
+    // so OK waits until the sender types the class size.
+    const needStudents = () => st.plan && st.plan.students_known === false && !st.studentsSet;
 
     // Staff lists the lecturer may edit: per option, per group (or the single list).
     function picksFor(i) {
@@ -210,6 +214,9 @@
         // the period
         const ses = p.session;
         let ph = `Session runs ${span(ses.start_hour, ses.duration_hours)}.`;
+        // Opened on next week because this week's day has passed (G7).
+        if (p.moved_from) ph = `${DAY_NAME[ses.day]} ${prettyDate(p.moved_from)} has passed, so this is next week (${prettyDate(dateOf(ses.day))}). Pick another week in the calendar to change it. ` + ph;
+        if (needStudents()) ph += ' The course has no student count yet: type how many students in Students.';
         if (single && p.single && !p.single.why) {
             const w = p.single;
             if (w.start_hour + w.duration_hours > ses.start_hour + ses.duration_hours || w.start_hour < ses.start_hour) {
@@ -224,6 +231,10 @@
     function drawSummary() {
         const p = st.plan, s = st.settings, out = [];
         let ok = true;
+        if (needStudents()) {
+            out.push('<div class="sr-pill bad sr-msg" role="alert">Type how many students first: this course has no student count, so the groups, rooms and the Coordinator would see 1.</div>');
+            ok = false;
+        }
         if (isSingle()) {
             if (p.single.why) { out.push(`<div class="sr-pill bad sr-msg" role="alert">${esc(p.single.why)}</div>`); ok = false; }
             else out.push(`<span class="sr-pill info">1 group · ${esc(p.single.room)} · ${s.staff_n} staff</span>`);
@@ -316,7 +327,7 @@
     el('srRooms').addEventListener('change', () => changed({ rooms: el('srRooms').value }));
     el('srStart').addEventListener('change', () => changed({ start: +el('srStart').value }));
     el('srLen').addEventListener('change', () => changed({ len: +el('srLen').value }));
-    el('srStudents').addEventListener('change', () => changed({ students: Math.max(1, +el('srStudents').value || 1) }));
+    el('srStudents').addEventListener('change', () => { st.studentsSet = true; changed({ students: Math.max(1, +el('srStudents').value || 1) }); });
     el('srManual').addEventListener('change', () => changed({ auto: false, seat: 1, groups: +el('srGroups').value || 1 }));
     el('srAuto').addEventListener('change', () => changed({ auto: true }));
     el('srGroups').addEventListener('change', () => changed({ groups: Math.max(+el('srGroups').min, Math.min(10, +el('srGroups').value || 1)) }));
@@ -412,6 +423,7 @@
         const body = {
             course_code: st.sess.course, day_of_week: st.sess.day, start_hour: st.sess.start, date: dateOf(st.sess.day),
             kind: st.mode, category: s.category, title: st.title || p.defaults.title, note: st.note || '', groups,
+            seating: s.auto && +s.seat === 0.5 ? 'half' : 'full',   // the seats the groups were placed with (067)
         };
         st.busy = true; drawBar();
         try {

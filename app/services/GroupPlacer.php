@@ -30,8 +30,9 @@ use PDO;
 //    Mode 'extra' never uses the clicked session's own time.
 // 2. CAPACITY of a time = min(free rooms of the allowed type with seats >=
 //    group size, floor(free staff / per)). Free room: no other course's
-//    session in it then, no duty in it that date, no approved schedule
-//    request's session in it then (Phase C). Free staff: DutyAllocator
+//    session, duty or approved schedule request's session in it then
+//    (Phase C); the course's twins and its own duties don't count
+//    (roomFree(), the same rule as RequestRoomCheck). Free staff: DutyAllocator
 //    (free every hour, not on leave, active, not paused, not booked).
 // 3. FEWEST TIMES FIRST: k = 1, 2, 3 non-overlapping times whose capacities
 //    add up to G. Stop at the first k that works.
@@ -54,6 +55,7 @@ class GroupPlacer
     private array $course;      // ['code', 'department', 'semester', 'year', 'instructors' => [codes]]
     private array $session;     // ['day', 'start_hour', 'duration_hours', 'room']
     private array $exclude;     // never offered as staff (the lecturer, the sender)
+    private array $family;      // the course and its twins (RequestRoomCheck::family()): never block its rooms
     private array $week = [];   // 'mon' => ['date' => '2026-12-07', 'why' => null | 'reason']
     private array $sessions;    // this semester's timetable rows
     private array $rooms = [];  // code => ['type' => 'lab', 'capacity' => 30]
@@ -86,6 +88,7 @@ class GroupPlacer
         }
 
         $pdo  = Database::getConnection();
+        $this->family = RequestRoomCheck::family($pdo, $course['code']);
         $stmt = $pdo->prepare(
             "SELECT course_code, room_code, day_of_week, start_hour, duration_hours, department, semester, year_of_study
              FROM course_sessions WHERE semester = :sem"
@@ -162,23 +165,30 @@ class GroupPlacer
         return false;
     }
 
-    /** Is $room free that date and period (no other course's session, no duty, no approved extra session in it)? */
+    /**
+     * Is $room free that date and period: no session, duty or approved extra
+     * session of ANOTHER course in it? "Another" is outside the course's
+     * family (RequestRoomCheck::family(): the course and its twins), the same
+     * rule Approve checks. So a twin's own classroom, which the timetable
+     * keeps under its host's code, is free for it, and so is a room holding
+     * the course's own earlier duty (asking again for the same class).
+     */
     public function roomFree(string $room, string $date, string $day, int $start, int $len): bool
     {
         foreach ($this->sessions as $s) {
-            if ($s['room_code'] === $room && $s['day_of_week'] === $day && $s['course_code'] !== $this->course['code']
+            if ($s['room_code'] === $room && $s['day_of_week'] === $day && !in_array($s['course_code'], $this->family, true)
                 && self::overlap((int) $s['start_hour'], (int) $s['duration_hours'], $start, $len)) {
                 return false;
             }
         }
         foreach ($this->duties as $d) {
-            if ($d['room'] === $room && $d['date'] === $date
+            if ($d['room'] === $room && $d['date'] === $date && !in_array($d['course'], $this->family, true)
                 && self::overlap($d['start_hour'], $d['duration_hours'], $start, $len)) {
                 return false;
             }
         }
         foreach ($this->extra as $e) {
-            if ($e['room'] === $room && $e['date'] === $date
+            if ($e['room'] === $room && $e['date'] === $date && !in_array($e['course'], $this->family, true)
                 && self::overlap($e['start_hour'], $e['end_hour'] - $e['start_hour'], $start, $len)) {
                 return false;
             }

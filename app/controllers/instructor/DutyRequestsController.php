@@ -133,6 +133,8 @@ class DutyRequestsController extends Controller
      *   per (staff per group), staff_n (staff when Groups = 1)
      * Answers:
      *   {session, lecturer, on_behalf, week: [{day, date, ok, why}],
+     *    moved_from: null | 'the passed date' (no week chosen: opened on next week),
+     *    students_known: false when the course has no student count,
      *    categories, rooms_options, defaults: {…}, settings: {…the values used…},
      *    groups, size, single: {date, start_hour, duration_hours, room, free, why} | null,
      *    options: [{slots: [{day, date, start_hour, duration_hours, tier, free, groups}]}],
@@ -152,11 +154,23 @@ class DutyRequestsController extends Controller
         $lecturer = $this->requesterFor($response, $s['course']);
         $course   = $this->courseInfo($response, $term, $s['course']);
         $mode     = ($q['mode'] ?? '') === 'extra' ? 'extra' : 'session';
-        $date     = $this->isoDate((string) ($q['date'] ?? '')) ?? Clock::today();
+        $picked   = $this->isoDate((string) ($q['date'] ?? ''));   // a week chosen in the mini calendar, or null
+        $date     = $picked ?? Clock::today();
 
-        $placer = new GroupPlacer($term, $course, [
+        $place = fn($d) => new GroupPlacer($term, $course, [
             'day' => $s['day'], 'start_hour' => $s['start_hour'], 'duration_hours' => $s['duration_hours'], 'room' => $s['room'],
-        ], $date, [$_SESSION['staff_code'], $lecturer['code']]);
+        ], $d, [$_SESSION['staff_code'], $lecturer['code']]);
+        $placer = $place($date);
+        // No week chosen and the session's day has already passed this week
+        // (G7): nothing could be asked for, so open on next week instead,
+        // and say so. A week the sender picked is kept as it is.
+        $movedFrom = null;
+        $thisWeek  = array_column($placer->week(), 'date', 'day');
+        if ($picked === null && ($thisWeek[$s['day']] ?? '9999') < Clock::today()) {
+            $movedFrom = $thisWeek[$s['day']];
+            $date      = (new \DateTimeImmutable(Clock::today()))->modify('+7 days')->format('Y-m-d');
+            $placer    = $place($date);
+        }
 
         // Defaults, then the settings the popup sent (each clamped).
         $category = DutyRequestModel::categoryFor($s['session_type']);
@@ -234,6 +248,8 @@ class DutyRequestsController extends Controller
             'lecturer'      => $lecturer,
             'on_behalf'     => $lecturer['code'] !== $_SESSION['staff_code'],
             'week'          => $placer->week(),
+            'moved_from'    => $movedFrom,                       // the passed date, when it opened on next week
+            'students_known' => ($course['students'] ?? 0) > 0,  // false: the course has no student count (G6)
             'categories'    => DutyRequestModel::CATEGORIES,
             'rooms_options' => GroupPlacer::ROOMS,
             'default_rooms' => GroupPlacer::DEFAULT_ROOMS,
@@ -333,6 +349,7 @@ class DutyRequestsController extends Controller
         if (mb_strlen($note) > 255) {
             $this->bad($response, 'The note must be 255 characters or fewer.');
         }
+        $this->notAskedYet($response, $s['course'], array_map(fn($d) => [$d, $s['start_hour'], $s['duration_hours']], $dates));
 
         $me    = $_SESSION['staff_code'];
         $model = new DutyRequestModel();
@@ -382,7 +399,7 @@ class DutyRequestsController extends Controller
      * date, staff count and named staff. Several groups share a group_id and
      * are decided as one.
      *   {course_code, day_of_week, start_hour,       the clicked session
-     *    kind: 'session' | 'extra', category, title, note?,
+     *    kind: 'session' | 'extra', category, title, note?, seating?: 'full' | 'half',
      *    groups: [{day, start_hour, duration_hours, room, size, headcount, staff: [codes]}, …]}
      * Every group is checked again here (GroupPlacer: time, students free,
      * room free and big enough, staff free); nothing is saved unless all pass.
@@ -417,6 +434,10 @@ class DutyRequestsController extends Controller
         ], $date, [$_SESSION['staff_code'], $lecturer['code']]);
         $active = array_column(array_filter((new CourseWorkloadModel())->roster(), fn($p) => $p['active']), 'code');
         $single = $kind === 'session' && count($groups) === 1;
+        // Seats each group's room was counted with (067): half for spaced
+        // seating. Groups = 1 keeps the class in its own room, where seats
+        // aren't counted, so it has none.
+        $seating = $single ? null : (($body['seating'] ?? 'full') === 'half' ? 'half' : 'full');
 
         $clean = [];
         foreach ($groups as $i => $g) {
@@ -453,6 +474,8 @@ class DutyRequestsController extends Controller
                 }
             } elseif (($p = $placer->groupProblem($day, $start, $len, $room, $size)) !== null) {
                 $this->bad($response, "$n: $p");
+            } elseif ($seating === 'half' && $size > $placer->seats($room, 0.5)) {
+                $this->bad($response, "$n: $room seats " . $placer->seats($room, 0.5) . " with half seats, not $size.");
             }
             $iso = $placer->dateOf($day);
             foreach ($named as $code) {
@@ -466,6 +489,10 @@ class DutyRequestsController extends Controller
             $clean[] = ['day' => $day, 'date' => $iso, 'start' => $start, 'len' => $len, 'room' => $room,
                         'size' => $size, 'head' => $head, 'named' => $named];
         }
+        // Asked already? A pending request of this course on one of these
+        // dates at an overlapping time would be staffed twice if both were
+        // approved, so the sender withdraws the old one first.
+        $this->notAskedYet($response, $s['course'], array_map(fn($g) => [$g['date'], $g['start'], $g['len']], $clean));
         // Groups at overlapping times on the same date: different rooms, different people.
         foreach ($clean as $i => $a) {
             foreach ($clean as $j => $b) {
@@ -497,7 +524,10 @@ class DutyRequestsController extends Controller
                     'kind'           => $kind,
                     'group_id'       => $groupId,
                     'group_no'       => $groupId === null ? null : $i + 1,
-                    'group_size'     => $groupId === null ? null : $g['size'],
+                    'group_size'     => $g['size'],   // Groups = 1 too: the class size the Coordinator sees
+                    'seating'        => $seating,
+                    'session_day'    => $s['day'],    // the session clicked (067)
+                    'session_start'  => $s['start_hour'],
                     'title'          => $title,
                     'room'           => $g['room'],
                     'start_hour'     => $g['start'],
@@ -682,6 +712,31 @@ class DutyRequestsController extends Controller
             'target_is_default' => $row['target_is_default'] ?? true,
             'instructors'       => $row['instructors'] ?? [],
         ];
+    }
+
+    /**
+     * 409 if $course already has a PENDING request (this term) on one of
+     * $periods' dates at an overlapping time. $periods: [[date, start, len], …].
+     * The message names the old request so the sender can find and withdraw it.
+     */
+    private function notAskedYet(Response $response, string $course, array $periods): void
+    {
+        $stmt = Database::getConnection()->prepare(
+            "SELECT q.title, q.start_hour, q.duration_hours
+             FROM duty_requests q JOIN duty_request_dates d ON d.request_id = q.id
+             WHERE q.course_code = :course AND q.status = 'pending' AND q.term_id = :term AND d.duty_date = :date
+               AND q.start_hour < :end AND q.start_hour + q.duration_hours > :start
+             LIMIT 1"
+        );
+        foreach ($periods as [$date, $start, $len]) {
+            $stmt->execute(['course' => $course, 'term' => TermModel::current()['id'] ?? '', 'date' => $date, 'start' => $start, 'end' => $start + $len]);
+            if (($old = $stmt->fetch(PDO::FETCH_ASSOC)) !== false) {
+                $response->json(['success' => false, 'message' => sprintf(
+                    '%s already has a request waiting for the Coordinator on %s, %d:00–%d:00 ("%s"). Withdraw it first, or wait for the decision.',
+                    $course, (new \DateTimeImmutable($date))->format('D j M'), $old['start_hour'],
+                    $old['start_hour'] + $old['duration_hours'], $old['title'])], 409);
+            }
+        }
     }
 
     /** $value if it is a real 'YYYY-MM-DD' date, else null. */
