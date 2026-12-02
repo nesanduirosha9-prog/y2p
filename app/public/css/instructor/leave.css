@@ -971,3 +971,113 @@
 .lv-per-day-card.is-locked { background: #f8fafc; }
 .lv-card-note { font-size: 11px; color: #64748b; font-weight: 600; }
 .lv-locked-cover { font-size: 13px; color: #334155; margin-top: 6px; display: flex; align-items: center; gap: 6px; }
+
+/* ---- One page, in the Workload pages' look (2026-12-01) ----
+   The filters once (.wm-toolbar-card), then Upcoming and History as table
+   cards (.wm-matrix-card + .dir-table.wm-table). It used to be two tabs. */
+.lv-page { display: flex; flex-direction: column; gap: 16px; }
+.lv-page .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.lv-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 16px; }
+.lv-toolbar .lr-filter { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; color: #64748b; }
+.lv-toolbar .wm-select { min-width: 140px; }
+.lv-toolbar-end { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; }
+
+.lv-section-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; padding: 14px 16px 10px; }
+.lv-section-head h3 { margin: 0; font-size: 15px; font-weight: 700; color: #0f1c2e; display: inline-flex; align-items: center; gap: 8px; }
+.lv-section-head p { margin: 0; font-size: 12px; color: #64748b; }
+.lv-count {
+    min-width: 20px; padding: 1px 7px; border-radius: 999px;
+    background: #f1f5f9; color: #475569; font-size: 11px; font-weight: 700; text-align: center;
+}
+
+.lv-table { width: 100%; }
+.lv-table .lv-col-dates { width: 230px; }
+.lv-table .lv-col-type { width: 120px; }
+.lv-table .lv-col-hours { width: 160px; }
+.lv-table .lv-col-actions { width: 150px; text-align: right; }
+.lv-table td { vertical-align: top; }
+.lv-table td.lv-col-dates .leave-date { display: block; font-weight: 600; color: #0f1c2e; }
+.lv-table td.lv-col-dates .leave-note { display: block; margin-top: 2px; }
+.lv-table tr.is-now td { background: #f0f7ff; }
+.lv-table tr.is-now td:first-child { box-shadow: inset 3px 0 0 #2563eb; }
+.lv-reason { color: #475569; max-width: 280px; }
+
+.lv-days { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.lv-days li { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.lv-day { width: 86px; color: #334155; font-variant-numeric: tabular-nums; }
+.lv-cover-name { color: #64748b; font-size: 12px; white-space: nowrap; }
+.lv-days li.is-today .lv-day { color: #1d4ed8; font-weight: 600; }
+.lv-days li.is-past { opacity: 0.6; }
+
+.lv-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.lv-cancel { color: #b91c1c; }
+.lv-cancel:hover { background: #fef2f2; }
+
+/* ---- Request / Edit leave panel, calmer (2026-12-01) ----
+   1. The month grid: the columns may shrink (minmax(0, 1fr)) and every day
+      fills its column, so the days sit under their weekday and nothing
+      overflows the panel (it used to: 86px columns in a 375px grid, the dates
+      drifted one column right and Sat/Sun fell off, with a scrollbar).
+   2. Quieter: one card instead of a card in a card, flat colours, no
+      gradients or stripes, no icons on the field labels. */
+.lv-panel-body { overflow-x: hidden; }
+.lv-calendar-weekdays,
+.lv-calendar-grid { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.lv-day {
+    min-width: 0;
+    width: 100%;
+    height: 34px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    font-variant-numeric: tabular-nums;
+}
+.lv-day:hover { background: #f1f5f9; color: #0f1c2e; }
+.lv-day.lv-day-selected {
+    background: #1d4ed8 !important;
+    border-color: #1d4ed8;
+    box-shadow: none;
+    font-weight: 600;
+}
+.lv-day.lv-day-today { border: 1px solid #93c5fd; color: #1d4ed8; font-weight: 600; }
+.lv-day.lv-day-today.lv-day-selected { border-color: #1d4ed8; }
+.lv-day.lv-day-closed {
+    background: #f1f5f9;
+    color: #94a3b8;
+    opacity: 1;
+    text-decoration: line-through;
+    text-decoration-color: #cbd5e1;
+}
+.lv-day.lv-day-weekend, .lv-day.lv-day-weekend:hover { color: #cbd5e1; }
+.lv-day.lv-day-past, .lv-day.lv-day-past:hover { color: #cbd5e1; }
+
+.lv-calendar-card { border: 0; background: transparent; padding: 0; }
+.lv-calendar { border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px; box-shadow: none; }
+.lv-calendar-header { margin-bottom: 8px; font-size: 13.5px; }
+.lv-calendar-header button { background: #fff; border-color: #e2e8f0; color: #475569; }
+.lv-calendar-header button:hover { background: #f1f5f9; color: #0f1c2e; border-color: #cbd5e1; }
+.lv-calendar-weekdays span { font-size: 10.5px; color: #94a3b8; }
+
+.lv-cal-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 10px 0 0; font-size: 11.5px; color: #64748b; }
+.lv-cal-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.lv-cal-legend small { color: #94a3b8; }
+.lv-cal-legend i { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+.lv-cal-legend i.is-picked { background: #1d4ed8; }
+.lv-cal-legend i.is-today { border: 1px solid #93c5fd; }
+.lv-cal-legend i.is-closed { background: #f1f5f9; border: 1px solid #e2e8f0; }
+
+.lv-field-label { font-size: 12px; font-weight: 600; color: #475569; }
+.lv-field-label > i, .lv-time-bar-label > i { display: none; }
+.lv-selected-count-badge { background: #eff6ff; color: #1d4ed8; border: 0; }
+
+.lv-date-chip {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    color: #0f1c2e;
+    font-weight: 600;
+}
+.lv-date-chip button { color: #94a3b8; }
+.lv-date-chip button:hover { background: #fee2e2; color: #b91c1c; }
+
+.lv-per-day-card { border-color: #e2e8f0; box-shadow: none; }
+.lv-per-day-card:hover { box-shadow: none; border-color: #cbd5e1; }

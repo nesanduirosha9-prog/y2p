@@ -266,14 +266,6 @@
         }).join('') || '<p class="dir-empty">No staff match.</p>';
     }
 
-    /** A number cell: muted, with a tooltip, when the value is the timetable's default. */
-    function numCell(value, isDefault, unit) {
-        const text = value === null || value === undefined ? '—' : esc(value) + (unit || '');
-        return isDefault
-            ? `<td class="wm-num wm-default" title="From the timetable">${text}</td>`
-            : `<td class="wm-num">${text}</td>`;
-    }
-
     /** All of a course's lecturers in charge, as badges ("HND/NNE" in the sheet). */
     function lecturerBadges(c) {
         if (!c.lecturers.length) return '<span class="wm-none">—</span>';
@@ -380,35 +372,51 @@
             .filter(x => !state.staff || x.load.code === state.staff)
             .sort((a, b) => b.load.hours - a.load.hours || a.load.code.localeCompare(b.load.code));
 
-        const columns = Object.keys(LOAD_COLUMNS);
+        // The load bar's scale: the heaviest person (or 1.5 × the median, if
+        // everyone is light), so bars compare across rows; a tick marks the median.
+        const all = Object.values(load);
+        const scale = Math.max(1, MSTATE.median * 1.5, ...all.map(l => l.hours));
+        const medianAt = Math.min(100, MSTATE.median / scale * 100);
+        const BAND = {
+            over:   ['pill-danger', 'Overloaded'],
+            heavy:  ['pill-warn', 'Heavy'],
+            under:  ['pill-muted', 'Under-used'],
+            ok:     ['pill-active', 'Balanced'],
+        };
+
         el('wmThead').innerHTML = `
             <tr>
-                <th style="width:190px;">Staff member</th>
-                ${columns.map(k => `<th class="wm-num" title="Hours a semester (number of courses)">${esc(LOAD_COLUMNS[k])}</th>`).join('')}
-                <th class="wm-num">Total</th>
-                <th class="wm-num">Tasks</th>
-                <th style="width:110px;">Status</th>
-                <th style="min-width:260px;">Allocated to</th>
+                <th class="wm-st-who">Staff member</th>
+                <th class="wm-st-load" title="Course hours this semester, covers included. The tick on the bar is the median (${hrs(MSTATE.median)}).">Load</th>
+                <th class="wm-st-mix">By type <span class="wm-th-sub">hours · courses</span></th>
+                <th class="wm-st-cover" title="Hours moved by leave covers (Phase 9): + covering a colleague, − covered by one">Covers</th>
+                <th class="wm-st-courses">Allocated to</th>
             </tr>`;
 
         el('wmTbody').innerHTML = rows.map(x => {
             const l = x.load;
             const band = l.band;
-            const status = !l.active ? '<span class="pill pill-danger">Inactive</span>'
-                : l.paused ? '<span class="pill pill-warn">Paused</span>'
-                : band === 'over' ? '<span class="pill pill-danger">Overloaded</span>'
-                : band === 'heavy' ? '<span class="pill pill-warn">Heavy</span>'
-                : band === 'under' ? '<span class="pill pill-muted">Under-used</span>'
-                : '<span class="pill pill-active">Balanced</span>';
+            const [pillCls, pillText] = !l.active ? ['pill-danger', 'Inactive']
+                : l.paused ? ['pill-warn', 'Paused'] : (BAND[band] || BAND.ok);
 
-            // "90 (3)" per column, or a dash when they have none of that type.
-            const cells = columns.map(k => {
+            // One tag per type they have hours in, in the sheet's column order.
+            const mix = Object.keys(LOAD_COLUMNS).filter(k => l.by_type[k] && l.by_type[k].count).map(k => {
                 const t = l.by_type[k];
-                return t.count
-                    ? `<td class="wm-num">${esc(Math.round(t.hours * 10) / 10)} <span class="wm-count">(${t.count})</span></td>`
-                    : '<td class="wm-num"><span class="wm-none">—</span></td>';
-            }).join('');
-            const notSet = l.by_type.not_set.count;
+                return `<span class="wm-mix-tag" title="${esc(LOAD_COLUMNS[k])}: ${esc(hrs(t.hours))} over ${t.count} course${t.count === 1 ? '' : 's'}">` +
+                    `${esc(LOAD_COLUMNS[k])} <b>${esc(hrs(t.hours))}</b><span class="wm-mix-n">${t.count}</span></span>`;
+            });
+            const notSet = l.by_type.not_set ? l.by_type.not_set.count : 0;
+            if (notSet) mix.push(`<span class="wm-mix-tag is-warn" title="On ${notSet} course${notSet === 1 ? '' : 's'} with no type yet: those hours can't be counted">${notSet} untyped</span>`);
+
+            // Covers: the net hours each way, the details in the tooltip.
+            const plus = (l.covering || []).reduce((a, c) => a + c.hours, 0);
+            const minus = (l.covered_by || []).reduce((a, c) => a + c.hours, 0);
+            const coverTip = coverNote(l).replace(/ · /g, '\n');
+            const covers = plus || minus
+                ? `<span class="wm-cover" title="${esc(coverTip)}">` +
+                  (plus ? `<span class="wm-cover-tag is-plus">+${esc(hrs(plus))}</span>` : '') +
+                  (minus ? `<span class="wm-cover-tag is-minus">−${esc(hrs(minus))}</span>` : '') + '</span>'
+                : '<span class="wm-none">—</span>';
 
             const chips = x.rows.map(c => codeBadge(c.code, 'course', {
                 title: c.name + ' — ' + typeLabel(c.type) + ', ' + hrs(c.hours),
@@ -418,24 +426,30 @@
             }))).join('');
 
             return `
-                <tr class="wm-data-row">
-                    <td>
+                <tr class="wm-data-row wm-st-row">
+                    <td class="wm-st-who">
                         <div class="wm-staff-identity">
                             ${codeBadge(l.code, 'staff')}
                             <span class="wm-staff-name">${esc(l.name)}</span>
                         </div>
                     </td>
-                    ${cells}
-                    <td class="wm-num">
-                        <strong class="wm-staff-load band-${band}">${hrs(l.hours)}</strong>
-                        ${coverNote(l) ? `<span class="wm-hours-note">${esc(coverNote(l))}</span>` : ''}
+                    <td class="wm-st-load">
+                        <div class="wm-load-line">
+                            <strong class="wm-staff-load band-${band}">${hrs(l.hours)}</strong>
+                            <span class="pill ${pillCls} wm-load-pill">${pillText}</span>
+                        </div>
+                        <div class="wm-load-bar band-${band}" aria-hidden="true">
+                            <span class="wm-load-fill" style="width:${Math.min(100, l.hours / scale * 100).toFixed(1)}%"></span>
+                            <span class="wm-load-median" style="left:${medianAt.toFixed(1)}%"></span>
+                        </div>
                     </td>
-                    <td class="wm-num"${notSet ? ` title="${notSet} on a course with no type yet"` : ''}>${l.courses}</td>
-                    <td>${status}</td>
-                    <td>
+                    <td class="wm-st-mix"><div class="wm-mix">${mix.join('') || '<span class="wm-none">No course hours</span>'}</div></td>
+                    <td class="wm-st-cover">${covers}</td>
+                    <td class="wm-st-courses">
                         <div class="wm-instructors-list">
                             ${chips || '<span class="wm-none">No allocations</span>'}
                         </div>
+                        <span class="wm-st-count">${l.courses} task${l.courses === 1 ? '' : 's'}</span>
                     </td>
                 </tr>`;
         }).join('');
@@ -874,7 +888,6 @@
         hrs,
         lecturerBadges,
         move,
-        numCell,
         pending,
         render,
         replaceRow,

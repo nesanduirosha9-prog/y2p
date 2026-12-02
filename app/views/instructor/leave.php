@@ -5,11 +5,11 @@
 // approved on paper, so this only records it: no status, upcoming until its
 // last day passes, then history.
 //
-// Laid out like the Coordinator's Leave Requests page: the Staff Details tab
-// bar (.staff-tabs) over two panels, each with its own filters (type, date
-// range). Request Leave sits in the Upcoming panel only. Every row renders
-// client-side by /js/instructor/leave.js (cells from /js/leave_cells.js) from
-// $leaveData, which LeaveController::index() builds from LeaveRequestModel:
+// One page in the Workload pages' look (2026-12-01; it had two tabs): one
+// toolbar (type, date range, Request leave) over two table cards, Upcoming
+// then History. Every row renders client-side by /js/instructor/leave.js
+// (cells from /js/leave_cells.js) from $leaveData, which
+// LeaveController::index() builds from LeaveRequestModel:
 //   today    server date, splits Upcoming from History
 //   rank     the member's rank — covers share it, and so their badge style
 //   records  the member's leave, each with its per-day covers
@@ -17,69 +17,76 @@
 //            form asks GET /leave/cover-options who is free (Phase 9 step 2)
 //   calendar the semester's working days (closed days with the reason),
 //            now / dayStart / dayEnd for the hour pickers
-// $tab is the tab to open on (?tab=upcoming|history).
-$panels = [
-    'upcoming' => 'Upcoming leave',
-    'history' => 'History',
-];
+// $tab: ?tab=history (old links) scrolls to History.
 ?>
 
-<div class="lr-page" id="lvPage">
+<div class="lr-page lv-page" id="lvPage" data-open="<?= htmlspecialchars($tab) ?>">
 
-    <div class="staff-tabs" id="lvTabs" role="tablist">
-        <?php foreach ($panels as $key => $label): ?>
-            <button type="button" class="staff-tab <?= $tab === $key ? 'active' : '' ?>" data-tab="<?= $key ?>" role="tab">
-                <span><?= $label ?></span>
-                <span class="staff-tab-badge" data-count="<?= $key ?>"></span>
-            </button>
-        <?php endforeach; ?>
+    <!-- One page (2026-12-01): the filters once, then Upcoming, then History -->
+    <div class="wm-toolbar-card lv-toolbar" data-filters>
+        <label class="lr-filter">
+            <span>Type</span>
+            <select class="wm-select" data-filter="type">
+                <option value="all">All types</option>
+                <option value="sick">Sick leave</option>
+                <option value="other">Other</option>
+            </select>
+        </label>
+        <label class="lr-filter">
+            <span>From</span>
+            <input type="date" class="wm-select" data-filter="from">
+        </label>
+        <label class="lr-filter">
+            <span>To</span>
+            <input type="date" class="wm-select" data-filter="to">
+        </label>
+        <button type="button" class="btn-ghost" data-clear hidden>Clear filters</button>
+        <button type="button" class="btn-primary lv-toolbar-end" id="requestLeaveBtn"><i class="fa-solid fa-plus"></i> Request leave</button>
     </div>
 
-    <?php foreach ($panels as $key => $label): ?>
-        <section class="lr-panel" data-panel="<?= $key ?>" <?= $tab === $key ? '' : 'hidden' ?>>
-            <div class="lr-toolbar" data-filters="<?= $key ?>">
-                <label class="lr-filter">
-                    <span>Type</span>
-                    <select class="lr-select" data-filter="type">
-                        <option value="all">All types</option>
-                        <option value="sick">Sick leave</option>
-                        <option value="other">Other</option>
-                    </select>
-                </label>
-                <label class="lr-filter">
-                    <span>From</span>
-                    <input type="date" class="lr-select" data-filter="from">
-                </label>
-                <label class="lr-filter">
-                    <span>To</span>
-                    <input type="date" class="lr-select" data-filter="to">
-                </label>
-                <button type="button" class="lr-clear" data-clear hidden>Clear filters</button>
-                <?php if ($key === 'upcoming'): ?>
-                    <button type="button" class="btn-primary-sm lr-toolbar-end" id="requestLeaveBtn">Request Leave</button>
-                <?php endif; ?>
-            </div>
+    <section class="wm-matrix-card lv-section" id="lvUpcoming" aria-labelledby="lvUpcomingTitle">
+        <div class="lv-section-head">
+            <h3 id="lvUpcomingTitle">Upcoming <span class="lv-count" data-count="upcoming"></span></h3>
+            <p data-summary="upcoming">Cancel up to the day before it starts; change it until its last day.</p>
+        </div>
+        <div class="dir-scroll">
+            <table class="dir-table wm-table lv-table">
+                <thead>
+                    <tr>
+                        <th class="lv-col-dates">Dates</th>
+                        <th class="lv-col-type">Type</th>
+                        <th class="lv-col-hours">Hours</th>
+                        <th>Days and cover</th>
+                        <th>Reason</th>
+                            <th class="lv-col-actions"><span class="sr-only">Actions</span></th>
+                    </tr>
+                </thead>
+                <tbody data-rows="upcoming"></tbody>
+            </table>
+        </div>
+    </section>
 
-            <div class="dir-card">
-                <p class="lr-count" data-summary="<?= $key ?>"></p>
-                <div class="dir-scroll">
-                    <table class="leave-table">
-                        <thead>
-                            <tr>
-                                <th>Type</th>
-                                <th>Hours</th>
-                                <th>Days</th>
-                                <th>Cover</th>
-                                <th>Reason</th>
-                                <?php if ($key === 'upcoming'): ?><th></th><?php endif; ?>
-                            </tr>
-                        </thead>
-                        <tbody data-rows="<?= $key ?>"></tbody>
-                    </table>
-                </div>
-            </div>
-        </section>
-    <?php endforeach; ?>
+    <section class="wm-matrix-card lv-section" id="lvHistory" aria-labelledby="lvHistoryTitle">
+        <div class="lv-section-head">
+            <h3 id="lvHistoryTitle">History <span class="lv-count" data-count="history"></span></h3>
+            <p data-summary="history">Leave whose last day has passed.</p>
+        </div>
+        <div class="dir-scroll">
+            <table class="dir-table wm-table lv-table">
+                <thead>
+                    <tr>
+                        <th class="lv-col-dates">Dates</th>
+                        <th class="lv-col-type">Type</th>
+                        <th class="lv-col-hours">Hours</th>
+                        <th>Days and cover</th>
+                        <th>Reason</th>
+                        <th class="lv-col-actions"><span class="sr-only">Actions</span></th>
+                    </tr>
+                </thead>
+                <tbody data-rows="history"></tbody>
+            </table>
+        </div>
+    </section>
 
         <!-- Request Leave panel — .floating-panel (components.css) opens it over the page -->
         <aside class="lv-side-panel floating-panel" id="lvRequestPanel" hidden>

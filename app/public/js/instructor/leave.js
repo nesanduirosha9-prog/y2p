@@ -85,33 +85,46 @@ document.addEventListener('DOMContentLoaded', () => {
             .catch(() => ({ success: false, message: 'Network error. Please try again.' }));
     }
 
-    function cellsOf(l) {
-        return `<td>${cells.type(l)}</td>
-                <td>${cells.hours(l)}</td>
-                <td>${cells.days(l, TODAY)}</td>
-                <td>${cells.covers(l)}</td>
-                <td>${cells.reason(l)}</td>`;
+    /** Each leave day with its cover on one line: "Mon 26 Oct  MNA". */
+    function dayCovers(l) {
+        if (!l.days.length) return '<span class="leave-none">None</span>';
+        const DAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+        const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+        const label = iso => { const d = new Date(iso + 'T00:00:00'); return `${DAY[d.getDay()]} ${d.getDate()} ${MON[d.getMonth()]}`; };
+        return `<ul class="lv-days">${l.days.map(d => `
+            <li class="${d.date === TODAY ? 'is-today' : d.date < TODAY ? 'is-past' : ''}">
+                <span class="lv-day">${esc(label(d.date))}</span>
+                ${cells.badge(d.cover_code, l.requester_rank, d.cover_name)}
+                <span class="lv-cover-name">${esc(d.cover_name)}</span>
+            </li>`).join('')}</ul>`;
     }
 
-    // ---- Upcoming / History tabs ----
-    // Same layout as the Leave Requests page (js/leave_requests.js): one
-    // table per tab, each with its own type / date-range filters.
+    function cellsOf(l) {
+        return `<td class="lv-col-dates">${cells.dates(l, TODAY)}</td>
+                <td>${cells.type(l)}</td>
+                <td>${cells.hours(l)}</td>
+                <td>${dayCovers(l)}</td>
+                <td class="lv-reason">${cells.reason(l)}</td>`;
+    }
+
+    // ---- One page: Upcoming on top, History under it (one shared filter) ----
     const page = document.getElementById('lvPage');
     const BLANK = { type: 'all', from: '', to: '' };
-    const TABS = {
+    let filter = { ...BLANK };
+    const SECTIONS = {
         upcoming: {
             pick: l => isUpcoming(l),
             order: (a, b) => a.start_date.localeCompare(b.start_date),
-            empty: 'No upcoming leave. Use Request Leave to record some.',
-            columns: 5,
-            filter: { ...BLANK },
+            empty: 'No upcoming leave. Use Request leave to record some.',
+            columns: 6,
+            hint: 'Cancel up to the day before it starts; change it until its last day.',
         },
         history: {
             pick: l => !isUpcoming(l),
             order: (a, b) => b.start_date.localeCompare(a.start_date),
             empty: 'No past leave yet.',
-            columns: 4,
-            filter: { ...BLANK },
+            columns: 6,
+            hint: 'Leave whose last day has passed.',
         },
     };
 
@@ -124,66 +137,50 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function rowOf(key, l) {
-        if (key === 'history') return `<tr>${cellsOf(l)}</tr>`;
+        const now = l.start_date <= TODAY && l.end_date >= TODAY;
+        if (key === 'history') return `<tr class="wm-data-row">${cellsOf(l)}<td class="lv-col-actions"></td></tr>`;   // same columns as Upcoming, so they line up
         // Same rules as the server: edit while a day is still ahead, cancel before the first day.
         const editable = startedDays(l).length < l.days.length;
         const actions = (editable ? `<button type="button" class="btn-secondary-sm" data-edit-id="${esc(l.id)}">Edit</button>` : '')
-            + (l.start_date > TODAY ? ` <button type="button" class="btn-secondary-sm" data-cancel-id="${esc(l.id)}">Cancel</button>` : '');
-        return `<tr>${cellsOf(l)}<td class="leave-actions">${actions}</td></tr>`;
+            + (l.start_date > TODAY ? `<button type="button" class="btn-ghost lv-cancel" data-cancel-id="${esc(l.id)}">Cancel</button>` : '');
+        return `<tr class="wm-data-row${now ? ' is-now' : ''}">${cellsOf(l)}<td class="lv-col-actions"><div class="lv-actions">${actions}</div></td></tr>`;
     }
 
-    function renderTab(key) {
-        const tab = TABS[key];
-        const all = leaves.filter(tab.pick).sort(tab.order);
-        const list = all.filter(l => matches(l, tab.filter));
-        const filtered = Object.keys(BLANK).some(k => tab.filter[k] !== BLANK[k]);
+    function renderSection(key) {
+        const sec = SECTIONS[key];
+        const all = leaves.filter(sec.pick).sort(sec.order);
+        const list = all.filter(l => matches(l, filter));
+        const filtered = Object.keys(BLANK).some(k => filter[k] !== BLANK[k]);
 
         page.querySelector(`[data-rows="${key}"]`).innerHTML = list.length
             ? list.map(l => rowOf(key, l)).join('')
-            : `<tr><td colspan="${tab.columns}" class="leave-empty">${esc(filtered && all.length ? 'No leave matches these filters.' : tab.empty)}</td></tr>`;
-        page.querySelector(`[data-summary="${key}"]`).textContent = filtered
-            ? `Showing ${list.length} of ${all.length}`
-            : key === 'upcoming'
-                ? 'Leave can be cancelled up to the day before it starts, and changed until its last day.'
-                : `${all.length} past leave record${all.length === 1 ? '' : 's'}`;
+            : `<tr><td colspan="${sec.columns}" class="dir-empty">${esc(filtered && all.length ? 'No leave matches these filters.' : sec.empty)}</td></tr>`;
+        page.querySelector(`[data-summary="${key}"]`).textContent = filtered ? `Showing ${list.length} of ${all.length}` : sec.hint;
         page.querySelector(`[data-count="${key}"]`).textContent = all.length;
-        page.querySelector(`[data-filters="${key}"] [data-clear]`).hidden = !filtered;
     }
 
     function renderAll() {
-        Object.keys(TABS).forEach(renderTab);
+        Object.keys(SECTIONS).forEach(renderSection);
+        page.querySelector('[data-filters] [data-clear]').hidden = !Object.keys(BLANK).some(k => filter[k] !== BLANK[k]);
     }
 
-    Object.keys(TABS).forEach(key => {
-        const tab = TABS[key];
-        const bar = page.querySelector(`[data-filters="${key}"]`);
-        bar.addEventListener('input', e => {
-            const name = e.target.dataset.filter;
-            if (!name) return;
-            tab.filter[name] = e.target.value;
-            renderTab(key);
-        });
-        bar.querySelector('[data-clear]').addEventListener('click', () => {
-            tab.filter = { ...BLANK };
-            bar.querySelectorAll('[data-filter]').forEach(input => { input.value = BLANK[input.dataset.filter]; });
-            renderTab(key);
-        });
+    const filterBar = page.querySelector('[data-filters]');
+    filterBar.addEventListener('input', e => {
+        const name = e.target.dataset.filter;
+        if (!name) return;
+        filter[name] = e.target.value;
+        renderAll();
+    });
+    filterBar.querySelector('[data-clear]').addEventListener('click', () => {
+        filter = { ...BLANK };
+        filterBar.querySelectorAll('[data-filter]').forEach(input => { input.value = BLANK[input.dataset.filter]; });
+        renderAll();
     });
 
-    // ?tab= kept in the URL so a reload opens the same tab.
-    const tabBar = document.getElementById('lvTabs');
-    tabBar.addEventListener('click', e => {
-        const b = e.target.closest('[data-tab]');
-        if (!b) return;
-        tabBar.querySelectorAll('[data-tab]').forEach(x => {
-            x.classList.toggle('active', x === b);
-            x.setAttribute('aria-selected', x === b ? 'true' : 'false');
-        });
-        page.querySelectorAll('[data-panel]').forEach(p => { p.hidden = p.dataset.panel !== b.dataset.tab; });
-        const url = new URL(location.href);
-        url.searchParams.set('tab', b.dataset.tab);
-        history.replaceState(history.state, '', url);
-    });
+    // Old links with ?tab=history land on History.
+    if (page.dataset.open === 'history') {
+        requestAnimationFrame(() => document.getElementById('lvHistory').scrollIntoView({ block: 'start' }));
+    }
 
     page.querySelector('[data-rows="upcoming"]').addEventListener('click', async (e) => {
         const editBtn = e.target.closest('[data-edit-id]');
@@ -247,7 +244,8 @@ document.addEventListener('DOMContentLoaded', () => {
         const [y, m, d] = dateStr.split('-').map(Number);
         const dateObj = new Date(y, m - 1, d);
         const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-        return `${dateStr} (${days[dateObj.getDay()]})`;
+        const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+        return `${days[dateObj.getDay()]} ${d} ${months[m - 1]}`;   // e.g. Mon 7 Dec
     }
 
     function renderCalendar() {
@@ -314,8 +312,8 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         host.innerHTML = selectedDates.map(d => lockedDates.includes(d)
-            ? `<span class="lv-date-chip is-locked" title="Already started: it stays as it was"><span><i class="fa-solid fa-lock"></i> ${d}</span></span>`
-            : `<span class="lv-date-chip"><span><i class="fa-regular fa-calendar"></i> ${d}</span> <button type="button" data-date="${d}" title="Remove date"><i class="fa-solid fa-xmark"></i></button></span>`
+            ? `<span class="lv-date-chip is-locked" title="Already started: it stays as it was"><span><i class="fa-solid fa-lock"></i> ${esc(formatDayLabel(d))}</span></span>`
+            : `<span class="lv-date-chip"><span>${esc(formatDayLabel(d))}</span> <button type="button" data-date="${d}" title="Remove ${esc(formatDayLabel(d))}" aria-label="Remove ${esc(formatDayLabel(d))}"><i class="fa-solid fa-xmark"></i></button></span>`
         ).join('');
         host.querySelectorAll('button').forEach(btn => {
             btn.addEventListener('click', () => {

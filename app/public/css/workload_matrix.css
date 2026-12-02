@@ -879,3 +879,69 @@ strong.wm-staff-load.band-under { color: #94a3b8; }
        .wm-drawer-body does. */
     .wm-drawer-close .fa-xmark::before { content: "\f060"; }
 }
+
+/* ---- By staff (redesigned 2026-12-01) ----
+   Five columns instead of eleven: who, the load (number, band, a bar against
+   the heaviest person with the median ticked), the hours by type as tags
+   (only the types they have), the covers (+ / −, details in the tooltip),
+   and the courses. */
+.wm-table th.wm-st-who, .wm-table td.wm-st-who { min-width: 210px; }
+.wm-table .wm-st-load { width: 190px; }
+.wm-table .wm-st-mix { min-width: 240px; }
+.wm-table .wm-st-cover { width: 110px; white-space: nowrap; }
+.wm-table .wm-st-courses { min-width: 280px; }
+.wm-st-row td { vertical-align: top; padding-top: 16px; padding-bottom: 16px; }
+.wm-staff-name { font-weight: 600; color: #0f1c2e; white-space: nowrap; }
+.wm-th-sub { display: block; font-size: 10px; font-weight: 500; text-transform: none; letter-spacing: 0; color: #94a3b8; }
+
+.wm-load-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.wm-load-line strong.wm-staff-load { font-size: 16px; font-variant-numeric: tabular-nums; }
+.wm-load-pill { font-size: 10.5px; padding: 2px 8px; }
+.wm-load-bar { position: relative; height: 6px; margin-top: 8px; border-radius: 999px; background: #eef2f7; }
+.wm-load-fill { position: absolute; inset: 0 auto 0 0; border-radius: 999px; background: #10b981; }
+.wm-load-bar.band-heavy .wm-load-fill { background: #f59e0b; }
+.wm-load-bar.band-over  .wm-load-fill { background: #ef4444; }
+.wm-load-bar.band-under .wm-load-fill { background: #94a3b8; }
+.wm-load-median { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: #334155; border-radius: 1px; }
+
+.wm-mix { display: flex; flex-wrap: wrap; gap: 6px; }
+.wm-mix-tag {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 8px; border-radius: 6px;
+    background: #f8fafc; border: 1px solid #e2e8f0;
+    font-size: 11.5px; color: #475569; white-space: nowrap;
+}
+.wm-mix-tag b { color: #0f1c2e; font-variant-numeric: tabular-nums; }
+.wm-mix-n {
+    min-width: 16px; padding: 0 4px; border-radius: 999px;
+    background: #e2e8f0; color: #475569; font-size: 10px; font-weight: 700; text-align: center;
+}
+.wm-mix-tag.is-warn { background: #fffbeb; border-color: #fde68a; color: #92400e; }
+
+.wm-cover { display: inline-flex; gap: 4px; cursor: help; }
+.wm-cover-tag { padding: 2px 7px; border-radius: 6px; font-size: 11.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.wm-cover-tag.is-plus  { background: #eff6ff; color: #1d4ed8; }
+.wm-cover-tag.is-minus { background: #f1f5f9; color: #64748b; }
+.wm-st-count { display: block; margin-top: 6px; font-size: 11px; color: #94a3b8; }
+
+/* ---- Course hours (redesigned 2026-12-01) ----
+   Seven columns: each figure is "per week" on top, "per semester" under it,
+   so the pairs no longer need two columns each. A zero is a quiet dash. */
+.wm-table .wm-h-course { width: 300px; min-width: 230px; }
+.wm-table .wm-h-lect { width: 140px; }
+.wm-table .wm-h-type { width: 170px; }
+.wm-table .wm-h-tal { width: 150px; }
+.wm-h-name { display: block; margin-top: 4px; font-size: 12px; color: #64748b; line-height: 1.35; max-width: 260px; white-space: normal; }
+.wm-fig { display: inline-flex; align-items: baseline; gap: 3px; }
+.wm-fig b { font-size: 14px; color: #0f1c2e; font-variant-numeric: tabular-nums; }
+.wm-fig small { font-size: 10.5px; color: #94a3b8; }
+.wm-fig-sub { display: block; margin-top: 2px; font-size: 11px; color: #64748b; font-variant-numeric: tabular-nums; }
+/* From the timetable (not saved by the Coordinator): a shade lighter, the title says so. */
+.wm-default .wm-fig b { color: #64748b; }
+.wm-default { cursor: help; }
+.wm-zero { color: #cbd5e1; }
+/* Not set: normal for a lecture-only course, so quiet, not a warning. */
+.wm-duty-type.is-unset { background: transparent; border-style: dashed; border-color: #cbd5e1; color: #94a3b8; }
+.wm-tal { display: inline-flex; align-items: center; gap: 6px; }
+.wm-tal-share { font-size: 11.5px; color: #64748b; }
+.wm-table td .wm-course-edit + .wm-h-name { margin-top: 6px; }

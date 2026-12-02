@@ -29,7 +29,7 @@
     const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-    const ICONS = { teaching: 'fa-chalkboard-user', break: 'fa-mug-hot', study_leave: 'fa-book-open', exams: 'fa-pen-to-square', evaluation: 'fa-clipboard-check' };
+    const STRIP_LABEL = { break: 'B', study_leave: 'SL', exams: 'E', evaluation: 'PE' };   // the strip's short marks
     // Dates in UTC, so no timezone can move a Monday.
     const parse = iso => { const [y, m, d] = iso.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d)); };
     const iso = dt => dt.toISOString().slice(0, 10);
@@ -112,19 +112,22 @@
         const lastLocked = weeks.reduce((n, w, i) => (w.locked ? i : n), -1);
         const t = DATA.term;
 
-        // -- the semester at a glance
-        const statusPill = { published: ['Current', 'is-current'], archived: ['Archived', 'is-archived'], draft: ['Draft', 'is-draft'], pending_approval: ['Waiting for approval', 'is-draft'] }[t.status] || [t.status, ''];
-        el('calTitle').innerHTML = `${esc(t.label)} <span class="cal-status ${statusPill[1]}">${esc(statusPill[0])}</span>`;
+        // -- the summary: the semester's facts in one line
+        const statusPill = { published: ['Current', 'pill-active'], archived: ['Archived', 'pill-muted'], draft: ['Draft', 'pill-muted'], pending_approval: ['Waiting for approval', 'pill-warn'] }[t.status] || [t.status, 'pill-muted'];
+        el('calTitle').innerHTML = `${esc(t.label)} <span class="pill ${statusPill[1]}">${esc(statusPill[0])}</span>`;
         const nowRow = all.find(r => r.today);
-        el('calSubtitle').innerHTML = nowRow
-            ? `This week (${esc(short(nowRow.from))} – ${esc(short(nowRow.fri))}) is <strong>${esc(nowRow.number ? 'teaching week ' + nowRow.number : (nowRow.name || kindLabel(nowRow.kind)))}</strong>.`
-            : (DATA.today < start ? 'Starts ' + esc(long(start)) + '.' : 'This semester is over.');
+        const now = nowRow
+            ? (nowRow.number ? `Week <b>${nowRow.number}</b> of ${t.weeks}` : `This week: <b>${esc(nowRow.name || kindLabel(nowRow.kind))}</b>`)
+            : (DATA.today < start ? `Starts <b>${esc(long(start))}</b>` : 'Over');
         const last = DATA.lastChange;
-        el('calStats').innerHTML = `
-            <div class="cal-stat"><i class="fa-solid fa-chalkboard-user"></i><div><span>Teaching weeks</span><strong>${t.weeks}</strong></div></div>
-            <div class="cal-stat"><i class="fa-solid fa-flag-checkered"></i><div><span>Teaching ends</span><strong>${esc(dayShort(t.end))}</strong></div></div>
-            <div class="cal-stat"><i class="fa-solid fa-door-closed"></i><div><span>Semester ends</span><strong>${esc(dayShort(t.term_end))}</strong><small>after exams &amp; evaluation</small></div></div>
-            <div class="cal-stat cal-stat--quiet"><i class="fa-regular fa-clock"></i><div><span>Last changed</span><strong>${last ? esc(last.by) + ' · ' + esc(short(last.at.slice(0, 10))) : 'Printed calendar'}</strong>${last ? `<small>${esc(last.name)}</small>` : ''}</div></div>`;
+        el('calFacts').innerHTML = [
+            now,
+            `<b>${t.weeks}</b> teaching weeks`,
+            `teaching ends <b>${esc(dayShort(t.end))}</b>`,
+            `semester ends <b>${esc(dayShort(t.term_end))}</b> <span class="cal-quiet">(after exams and evaluation)</span>`,
+            last ? `<span class="cal-quiet" title="${esc(last.name)}">last changed by ${esc(last.by)}, ${esc(short(last.at.slice(0, 10)))}</span>`
+                 : '<span class="cal-quiet">as printed</span>',
+        ].map(x => `<span>${x}</span>`).join('');
 
         // The strip, and a month label over the first week of each month.
         el('calStrip').innerHTML = all.map(r => {
@@ -132,7 +135,7 @@
             const what = r.number ? 'Week ' + r.number : (r.name || kindLabel(r.kind));
             return `<button type="button" class="cal-cell is-${r.kind}${r.today ? ' is-today' : ''}${r.locked ? ' is-past' : ''}" data-jump="${r.i}"
                         title="${esc(short(r.from) + ' – ' + short(r.fri) + ': ' + what + (hol.length ? ' · ' + hol.map(h => h.name).join(', ') : ''))}">
-                        ${r.number ? `<span>${r.number}</span>` : `<i class="fa-solid ${ICONS[r.kind]}"></i>`}${hol.length ? '<i class="cal-cell-dot"></i>' : ''}
+                        ${r.number || STRIP_LABEL[r.kind] || ''}${hol.length ? '<i class="cal-cell-dot"></i>' : ''}
                     </button>`;
         }).join('');
         let month = '';
@@ -143,45 +146,48 @@
             return `<span>${label}</span>`;
         }).join('');
         el('calLegend').innerHTML = Object.keys(DATA.kinds).map(k =>
-            `<span class="cal-key is-${k}"><i></i>${esc(kindLabel(k))}</span>`).join('')
+            `<span class="cal-key is-${k}"><i></i>${esc(kindLabel(k))}${STRIP_LABEL[k] ? ` <small>${STRIP_LABEL[k]}</small>` : ''}</span>`).join('')
             + '<span class="cal-key is-holiday"><i></i>Holiday</span><span class="cal-key is-today"><i></i>This week</span>';
 
-        // -- the periods, each with its weeks
+        // -- the periods: a group row each, then its weeks when open
         el('calWeeks').innerHTML = runs.map(run => {
             const isOpen = showAll || open.has(run.from);
             const first = run.weeks[0], lastW = run.weeks[run.weeks.length - 1];
             const hol = holidaysIn(first.from, lastW.to);
-            return `<div class="cal-run is-${run.kind}${isOpen ? ' is-open' : ''}${run.today ? ' has-today' : ''}">
-                <button type="button" class="cal-run-head" data-toggle="${esc(run.from)}" aria-expanded="${isOpen}">
-                    <i class="fa-solid fa-chevron-right cal-chev"></i>
-                    <span class="cal-run-icon"><i class="fa-solid ${ICONS[run.kind]}"></i></span>
-                    <span class="cal-run-title">${esc(runTitle(run))}</span>
-                    <span class="cal-run-dates">${esc(short(first.from) + ' – ' + short(lastW.fri))}</span>
-                    <span class="cal-run-meta">
-                        ${run.today ? '<span class="cal-tag is-today">This week</span>' : ''}
-                        ${hol.length ? `<span class="cal-tag is-holiday"><i class="fa-solid fa-star"></i> ${hol.length}</span>` : ''}
-                        <span class="cal-tag">${plural(run.weeks.length, 'week')}</span>
-                        ${run.locked ? '<span class="cal-tag is-past"><i class="fa-solid fa-lock"></i> Passed</span>' : ''}
-                    </span>
-                </button>
-                ${isOpen ? `<div class="cal-run-body">${nameBar(run, editable)}${run.weeks.map(r => weekRow(r, editable, lastLocked)).join('')}</div>` : ''}
-            </div>`;
+            const meta = [
+                run.today ? '<span class="pill pill-active cal-pill">This week</span>' : '',
+                hol.length ? `<span class="cal-meta">${plural(hol.length, 'holiday')}</span>` : '',
+                `<span class="cal-meta">${plural(run.weeks.length, 'week')}</span>`,
+                run.locked ? '<span class="cal-meta"><i class="fa-solid fa-lock"></i> Passed</span>' : '',
+            ].join('');
+            return `<tr class="cal-group is-${run.kind}${isOpen ? ' is-open' : ''}${run.locked ? ' is-past' : ''}">
+                <td colspan="5">
+                    <button type="button" class="cal-group-btn" data-toggle="${esc(run.from)}" aria-expanded="${isOpen}">
+                        <i class="fa-solid fa-chevron-right cal-chev"></i>
+                        <span class="cal-dot"></span>
+                        <span class="cal-group-title" data-title-for="${esc(run.from)}">${esc(runTitle(run))}</span>
+                        <span class="cal-group-dates">${esc(short(first.from) + ' – ' + short(lastW.fri))}</span>
+                        <span class="cal-group-meta">${meta}</span>
+                    </button>
+                </td>
+            </tr>${isOpen ? nameBar(run, editable) + run.weeks.map(r => weekRow(r, editable, lastLocked)).join('') : ''}`;
         }).join('');
 
         // -- holidays, each with the week it falls in
         el('calHolidayCount').textContent = holidays.length || '';
+        el('calHolidayCount').hidden = !holidays.length;
         el('calHolidays').innerHTML = holidays.length ? holidays.map((h, i) => {
             const r = all.find(x => h.date >= x.from && h.date <= x.to);
             const where = r ? (r.number ? 'Week ' + r.number : (r.name || kindLabel(r.kind))) : 'outside the weeks';
-            const d = parse(h.date);
-            return `<li class="cal-hol${h.locked ? ' is-past' : ''}">
-                <span class="cal-hol-date"><b>${d.getUTCDate()}</b><small>${MONTHS[d.getUTCMonth()]}</small></span>
-                <span class="cal-hol-text"><strong>${esc(h.name)}</strong><small>${DAYS[d.getUTCDay()]} · ${esc(where)}</small></span>
-                ${!editable || h.locked
+            return `<tr class="wm-data-row${h.locked ? ' is-past' : ''}">
+                <td class="cal-col-dates"><strong>${esc(dayShort(h.date))}</strong> <span class="cal-quiet">${parse(h.date).getUTCFullYear()}</span></td>
+                <td>${esc(h.name)}</td>
+                <td class="cal-quiet">${r ? `<span class="cal-dot is-${r.kind}"></span> ` : ''}${esc(where)}</td>
+                <td class="cal-col-actions">${!editable || h.locked
                     ? (h.locked ? '<span class="cal-lock" title="Passed: it can\'t change"><i class="fa-solid fa-lock"></i></span>' : '')
-                    : `<button type="button" class="icon-btn" data-unholiday="${i}" title="Remove this holiday" aria-label="Remove ${esc(h.name)}"><i class="fa-solid fa-xmark"></i></button>`}
-            </li>`;
-        }).join('') : '<li class="cal-hol-empty">No holidays in this semester.</li>';
+                    : `<button type="button" class="icon-btn" data-unholiday="${i}" title="Remove this holiday" aria-label="Remove ${esc(h.name)}"><i class="fa-solid fa-xmark"></i></button>`}</td>
+            </tr>`;
+        }).join('') : '<tr><td colspan="4" class="dir-empty">No holidays in this semester.</td></tr>';
 
         el('calStartWrap').hidden = !DATA.canMoveStart;
         el('calStart').value = start;
@@ -196,19 +202,17 @@
         const hol = holidaysIn(r.from, r.to);
         const kinds = Object.entries(DATA.kinds).map(([k, label]) =>
             `<option value="${k}"${k === r.kind ? ' selected' : ''}>${esc(label)}</option>`).join('');
-        return `<div class="cal-week is-${r.kind}${r.locked ? ' is-locked' : ''}${r.today ? ' is-today' : ''}" id="calWeek${r.i}">
-            <div class="cal-week-when">
-                <strong>${esc(short(r.from) + ' – ' + short(r.fri))}</strong>
-                <small>${r.number ? 'Week ' + r.number : '&nbsp;'}${r.today ? ' · <b>this week</b>' : ''}</small>
-            </div>
-            <div class="cal-week-what">
+        return `<tr class="wm-data-row cal-week is-${r.kind}${r.locked ? ' is-locked' : ''}${r.today ? ' is-today' : ''}" id="calWeek${r.i}">
+            <td class="cal-col-week">${r.number ? `<b>${r.number}</b>` : '<span class="cal-quiet">—</span>'}</td>
+            <td class="cal-col-dates">${esc(short(r.from) + ' – ' + short(r.fri))}${r.today ? ' <span class="pill pill-active cal-pill">This week</span>' : ''}</td>
+            <td class="cal-col-kind">
                 <select class="wm-select cal-kind" data-i="${r.i}" ${off ? 'disabled' : ''} aria-label="What the week of ${esc(short(r.from))} is">${kinds}</select>
-            </div>
-            <div class="cal-week-hol">${hol.map(h => `<span class="cal-hol-chip" title="${esc(h.name)}"><i class="fa-solid fa-star"></i> ${esc(dayShort(h.date))}</span>`).join('')}</div>
-            <div class="cal-week-actions">${r.locked ? '<span class="cal-lock" title="This week has started: it can\'t change"><i class="fa-solid fa-lock"></i></span>' : off ? '' : `
+            </td>
+            <td class="cal-week-hol">${hol.map(h => `<span title="${esc(h.name)}"><b>${esc(dayShort(h.date))}</b> ${esc(h.name)}</span>`).join('')}</td>
+            <td class="cal-col-actions"><div class="cal-actions">${r.locked ? '<span class="cal-lock" title="This week has started: it can\'t change"><i class="fa-solid fa-lock"></i></span>' : off ? '' : `
                 ${r.i > lastLocked ? `<button type="button" class="icon-btn" data-insert="${r.i}" title="Insert a week before this one (a closure: the later weeks move one week on)" aria-label="Insert a week before ${esc(short(r.from))}"><i class="fa-regular fa-calendar-plus"></i></button>` : ''}
-                <button type="button" class="icon-btn" data-remove="${r.i}" title="Remove this week (the later weeks move back)" aria-label="Remove the week of ${esc(short(r.from))}"><i class="fa-solid fa-trash-can"></i></button>`}</div>
-        </div>`;
+                <button type="button" class="icon-btn" data-remove="${r.i}" title="Remove this week (the later weeks move back)" aria-label="Remove the week of ${esc(short(r.from))}"><i class="fa-regular fa-trash-can"></i></button>`}</div></td>
+        </tr>`;
     }
 
     /**
@@ -220,11 +224,13 @@
         if (run.kind === 'teaching') return '';
         const off = !editable || run.locked;
         const idx = run.weeks.map(w => w.i).join(',');
-        return `<div class="cal-namebar">
-            <label for="calName${run.weeks[0].i}"><i class="fa-solid fa-tag"></i> Name on the calendar</label>
-            <input type="text" id="calName${run.weeks[0].i}" class="wm-select cal-name" data-weeks="${idx}" maxlength="80"
-                   value="${esc(run.name)}" placeholder="${esc(kindLabel(run.kind))}" ${off ? 'disabled' : ''}>
-        </div>`;
+        return `<tr class="cal-namebar">
+            <td colspan="5">
+                <label for="calName${run.weeks[0].i}">Name on the calendar</label>
+                <input type="text" id="calName${run.weeks[0].i}" class="wm-select cal-name" data-weeks="${idx}" data-run="${esc(run.from)}" maxlength="80"
+                       value="${esc(run.name)}" placeholder="${esc(kindLabel(run.kind))}" ${off ? 'disabled' : ''}>
+            </td>
+        </tr>`;
     }
 
     /** The save bar: shown only while the copy differs from what was loaded. */
@@ -261,7 +267,7 @@
         if (!e.target.classList.contains('cal-name')) return;
         e.target.dataset.weeks.split(',').forEach(i => { weeks[Number(i)].name = e.target.value; });
         // The period's title follows while typing; no redraw, so the field keeps its focus.
-        const title = e.target.closest('.cal-run').querySelector('.cal-run-title');
+        const title = el('calWeeks').querySelector(`[data-title-for="${e.target.dataset.run}"]`);
         if (title) title.textContent = e.target.value.trim() || DATA.kinds[weeks[Number(e.target.dataset.weeks.split(',')[0])].kind];
         markDirty();
     });
@@ -308,9 +314,25 @@
         if (run) open.add(run.from);
     }
 
+    // ---- tabs: Weeks | Holidays (the Workload page's tab bar) ------------------
+    function showTab(name) {
+        document.querySelectorAll('[data-cal-tab]').forEach(b => {
+            const on = b.dataset.calTab === name;
+            b.classList.toggle('active', on);
+            b.setAttribute('aria-selected', on);
+        });
+        el('calPanelWeeks').hidden = name !== 'weeks';
+        el('calPanelHolidays').hidden = name !== 'holidays';
+    }
+    el('calTabs').addEventListener('click', e => {
+        const b = e.target.closest('[data-cal-tab]');
+        if (b) showTab(b.dataset.calTab);
+    });
+
     el('calStrip').addEventListener('click', e => {
         const b = e.target.closest('[data-jump]');
         if (!b) return;
+        showTab('weeks');
         const i = Number(b.dataset.jump);
         keepOpen(i);
         render();

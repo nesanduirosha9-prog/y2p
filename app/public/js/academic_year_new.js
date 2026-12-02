@@ -21,7 +21,7 @@
     const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-    const ICONS = { teaching: 'fa-chalkboard-user', break: 'fa-mug-hot', study_leave: 'fa-book-open', exams: 'fa-pen-to-square', evaluation: 'fa-clipboard-check' };
+    const STRIP_LABEL = { break: 'B', study_leave: 'SL', exams: 'E', evaluation: 'PE' };   // as the page's strip
     const KINDS = { teaching: 'Teaching', break: 'Break', study_leave: 'Study leave', exams: 'Exams', evaluation: 'Project evaluation' };
     const parse = iso => { const [y, m, d] = iso.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d)); };
     const short = s => { const d = parse(s); return d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()]; };
@@ -105,10 +105,10 @@
         return `<section class="ny-sem">
             <header class="ny-sem-head">
                 <h4>${esc(s.label)}</h4>
-                <span class="cal-status is-draft">${s.action === 'replace' ? 'Replaces the draft' : 'New draft'}</span>
+                <span class="pill pill-muted">${s.action === 'replace' ? 'Replaces the draft' : 'New draft'}</span>
             </header>
             <div class="ny-strip" aria-hidden="true">${s.weeks.map(w =>
-                `<span class="cal-cell is-${w.kind}" title="${esc(short(w.from) + ': ' + (w.number ? 'Week ' + w.number : (w.name || KINDS[w.kind])))}">${w.number ? w.number : `<i class="fa-solid ${ICONS[w.kind]}"></i>`}</span>`).join('')}</div>
+                `<span class="cal-cell is-${w.kind}" title="${esc(short(w.from) + ': ' + (w.number ? 'Week ' + w.number : (w.name || KINDS[w.kind])))}">${w.number || STRIP_LABEL[w.kind] || ''}</span>`).join('')}</div>
             <div class="cal-prev-figures ny-figures">
                 ${fig('Starts', long(s.start))}
                 ${fig('Teaching weeks', String(s.teaching_weeks))}
@@ -116,11 +116,11 @@
                 ${fig('Semester ends', long(s.term_end))}
             </div>
             <ul class="ny-periods">${s.periods.map(p => `<li class="is-${p.kind}">
-                <span class="cal-run-icon"><i class="fa-solid ${ICONS[p.kind]}"></i></span>
+                <span class="cal-dot is-${p.kind}"></span>
                 <strong>${esc(periodTitle(p, s.weeks))}</strong>
                 <span class="ny-dates">${esc(short(p.from) + ' – ' + short(friday(p.to)))}</span>
-                <span class="cal-tag">${plural(p.weeks, 'week')}</span></li>`).join('')}</ul>
-            <p class="ny-hols"><i class="fa-solid fa-star"></i> ${s.holidays.length
+                <span class="cal-meta">${plural(p.weeks, 'week')}</span></li>`).join('')}</ul>
+            <p class="ny-hols">${s.holidays.length
                 ? `${plural(s.holidays.length, 'holiday')}: ${s.holidays.map(h => esc(h.name) + ' <small>(' + esc(short(h.date)) + ')</small>').join(', ')}`
                 : 'No holidays yet: add them on the semester\'s page.'}</p>
         </section>`;

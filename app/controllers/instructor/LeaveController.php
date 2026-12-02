@@ -65,7 +65,7 @@ class LeaveController extends Controller
         return $this->render('instructor/leave', [
             'title' => 'Leave Management',
             // staff.css for the tab bar, shared with the Leave Requests page.
-            'css_file' => ['/css/directory.css', '/css/coordinator/staff.css', '/css/instructor/leave.css', '/css/leave_tables.css'],
+            'css_file' => ['/css/directory.css', '/css/workload_matrix.css', '/css/coordinator/staff.css', '/css/instructor/leave.css', '/css/leave_tables.css'],
             'active' => 'leave',
             'pageTitle' => 'Leave',
             'tab' => $tab,

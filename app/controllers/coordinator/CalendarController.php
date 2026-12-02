@@ -58,7 +58,7 @@ class CalendarController extends Controller
 
         return $this->render('calendar', [
             'title' => 'Academic Calendar — StaffSync',
-            'css_file' => ['/css/directory.css', '/css/workload_matrix.css', '/css/term_picker.css', '/css/academic_calendar.css'],
+            'css_file' => ['/css/directory.css', '/css/workload_matrix.css', '/css/term_picker.css', '/css/scheduler.css', '/css/academic_calendar.css'],
             'active' => 'calendar',
             'pageTitle' => 'Academic Calendar',
             'notificationCount' => (new NotificationModel())->unreadCount($_SESSION['staff_code']),

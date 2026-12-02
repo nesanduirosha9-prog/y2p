@@ -6,7 +6,7 @@
 (function () {
     const WM = window.WorkloadMatrix;
     if (!WM) return;   // not the Workload page
-    const { DATA, F, applyMatrix, canEdit, courses, el, esc, hrs, lecturerBadges, numCell, pending, render, replaceRow, sendJson, toast, typeLabel, visibleCourses } = WM;
+    const { DATA, F, applyMatrix, canEdit, courses, el, esc, hrs, lecturerBadges, pending, render, replaceRow, sendJson, toast, typeLabel, visibleCourses } = WM;
 
     // The Course hours tab's own filters.
     const hoursState = { search: '', year: 'all', program: 'all', type: 'all' };
@@ -18,21 +18,26 @@
         const list = visibleCourses(hoursState);
         el('wmHoursThead').innerHTML = `
             <tr>
-                <th style="width:120px;">Course</th>
-                <th style="width:130px;">Lecturer in-charge</th>
-                <th style="width:150px;">Type</th>
-                <th class="wm-num" title="Lecture hours a week">Lecture h/wk</th>
-                <th class="wm-num" title="Lecture hours in the semester (15 weeks)">Lecture h/sem</th>
-                <th class="wm-num" title="Coursework hours a week (labs, practicals, tutorials)">Coursework h/wk</th>
-                <th class="wm-num" title="Coursework hours in the semester (15 weeks)">Coursework h/sem</th>
-                <th class="wm-num">Students</th>
-                <th class="wm-num" title="Assignment marking hours in the semester: 2 per 30 students">Marking h/sem</th>
-                <th style="width:120px;">TAL/TI (share)</th>
-                <th class="wm-num" title="The TAL/TI lecturer's semester hours: lecture + 2 h preparation, times their share">TAL h/sem</th>
+                <th class="wm-h-course">Course</th>
+                <th class="wm-h-lect">Lecturer in-charge</th>
+                <th class="wm-h-type">Type <span class="wm-th-sub">each instructor</span></th>
+                <th class="wm-num" title="Lecture hours a week, and in the semester (${F.weeks} weeks)">Lecture <span class="wm-th-sub">h/wk · h/sem</span></th>
+                <th class="wm-num" title="Coursework hours a week (labs, practicals, tutorials), and in the semester">Coursework <span class="wm-th-sub">h/wk · h/sem</span></th>
+                <th class="wm-num" title="Assignment marking hours in the semester: 2 per 30 students">Marking <span class="wm-th-sub">students · h/sem</span></th>
+                <th class="wm-h-tal" title="The TAL/TI lecturer: lecture + 2 h preparation, times their share">TAL/TI <span class="wm-th-sub">share · h/sem</span></th>
             </tr>`;
 
+        // A figure pair: the main number on top, the semester total under it.
+        // Muted when it is the timetable's default; a dash when it is nothing.
+        const pair = (top, unit, bottom, isDefault) => {
+            if (!Number(top) && !Number(bottom)) return '<td class="wm-num"><span class="wm-zero">—</span></td>';
+            return `<td class="wm-num${isDefault ? ' wm-default' : ''}"${isDefault ? ' title="From the timetable"' : ''}>` +
+                `<span class="wm-fig"><b>${esc(top)}</b><small>${unit}</small></span>` +
+                `<span class="wm-fig-sub">${esc(bottom)} h/sem</span></td>`;
+        };
+
         // The pencil sits next to the course code, in the first column, which
-        // stays in view while this wide table scrolls sideways.
+        // stays in view while the table scrolls sideways.
         el('wmHoursTbody').innerHTML = list.map(c => `
             <tr class="wm-data-row" data-course="${esc(c._id)}">
                 <td>
@@ -40,24 +45,22 @@
                         ${codeBadge(c.code, 'course', { title: c.name })}
                         ${canEdit ? `<button type="button" class="wm-edit-btn" data-hours="${esc(c._id)}" title="Edit ${esc(c.code)}'s hours" aria-label="Edit ${esc(c.code)}'s hours"><i class="fa-solid fa-pen"></i></button>` : ''}
                     </span>
+                    <span class="wm-h-name">${esc(c.name)}</span>
                 </td>
                 <td>${lecturerBadges(c)}</td>
                 <td>
-                    <span class="wm-duty-type">${esc(typeLabel(c.type))}</span>
-                    ${c.type ? `<span class="wm-hours-note">${hrs(c.hours)} each</span>` : ''}
+                    ${c.type
+                        ? `<span class="wm-duty-type">${esc(typeLabel(c.type))}</span><span class="wm-hours-note">${hrs(c.hours)} each</span>`
+                        : `<span class="wm-duty-type is-unset" title="No type: nobody can be allocated, and it adds no instructor hours">${esc(typeLabel(c.type))}</span>`}
                 </td>
-                ${numCell(c.lecture_hours, c.lecture_hours_is_default)}
-                <td class="wm-num">${esc(c.lecture_sem)}</td>
-                ${numCell(c.coursework_hours, c.coursework_hours_is_default)}
-                <td class="wm-num">${esc(c.coursework_sem)}</td>
+                ${pair(c.lecture_hours, 'h/wk', c.lecture_sem, c.lecture_hours_is_default)}
+                ${pair(c.coursework_hours, 'h/wk', c.coursework_sem, c.coursework_hours_is_default)}
                 ${c.students === null
-                    ? '<td class="wm-num wm-default" title="Not entered">—</td>'
-                    : `<td class="wm-num">${esc(c.students)}</td>`}
-                <td class="wm-num">${esc(c.marking_sem)}</td>
+                    ? '<td class="wm-num"><span class="wm-zero" title="Students not entered">—</span></td>'
+                    : `<td class="wm-num"><span class="wm-fig"><b>${esc(c.students)}</b><small>students</small></span><span class="wm-fig-sub">${esc(c.marking_sem)} h/sem</span></td>`}
                 <td>${c.tal
-                    ? codeBadge(c.tal, 'staff', { title: c.tal_name }) + ` <span class="wm-hours-note">${esc(c.tal_share)}</span>`
-                    : '<span class="wm-none">—</span>'}</td>
-                <td class="wm-num">${c.tal ? hrs(c.tal_hours) : '<span class="wm-none">—</span>'}</td>
+                    ? `<span class="wm-tal">${codeBadge(c.tal, 'staff', { title: c.tal_name })}<span class="wm-tal-share">× ${esc(c.tal_share)}</span></span><span class="wm-fig-sub">${hrs(c.tal_hours)}</span>`
+                    : '<span class="wm-zero">—</span>'}</td>
             </tr>`).join('');
 
         el('wmHoursEmpty').hidden = list.length > 0;
