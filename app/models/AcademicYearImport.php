@@ -149,7 +149,7 @@ class AcademicYearImport
             }
             $now = Clock::nowSql();
             $insertPeriod = $pdo->prepare(
-                "INSERT INTO term_periods (id, term_id, from_date, to_date, kind, name, created_by, created_at)
+                "INSERT INTO term_periods (id, term_id, from_date, `to_date`, kind, name, created_by, created_at)
                  VALUES (:id, :term, :from, :to, :kind, :name, :by, :at)"
             );
             foreach ($plan['semesters'] as $i => $s) {
