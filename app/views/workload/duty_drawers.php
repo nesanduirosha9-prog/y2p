@@ -1,5 +1,6 @@
 <?php
-// workload/duty_drawers.php: the Duties tab's side drawers: why these people, add a duty, cancel a duty, reject a request.
+// workload/duty_drawers.php: the Duties tab's side drawers: why these people, add a duty, cancel a duty, reject a request,
+// approve or reject a session request (Phase C), and fill an extra session from a suggestion (C2).
 // Part of workload_distribution.php (split out on 2026-11-29, unchanged);
 // it uses that view's variables ($canEdit, $panel(), $schedulerData, ...).
 ?>
@@ -151,6 +152,88 @@
                 <div class="side-drawer-footer">
                     <button type="button" class="btn-drawer-cancel" id="rejectKeep">Keep it</button>
                     <button type="submit" class="btn-drawer-submit sched-btn-danger" id="rejectConfirm" form="rejectForm">Reject request</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Approve a session request: the start week, then a free room (js/session_requests.js) -->
+        <div class="side-drawer-overlay" id="sessApproveModal" hidden>
+            <div class="side-drawer" role="dialog" aria-modal="true" aria-labelledby="sessApproveTitle">
+                <div class="side-drawer-header">
+                    <div>
+                        <h3 class="side-drawer-title" id="sessApproveTitle">Approve this session request</h3>
+                        <p class="side-drawer-subtitle" id="sessApproveSub">—</p>
+                    </div>
+                    <button type="button" class="side-drawer-close" id="sessApproveClose" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                <form class="side-drawer-body" id="sessApproveForm" novalidate>
+                    <div class="form-row">
+                        <label for="sessApproveWeek">Starts in the week of</label>
+                        <select id="sessApproveWeek"></select>
+                        <p class="wm-hours-hint" id="sessApproveDates">—</p>
+                    </div>
+                    <div class="form-row" id="sessApproveNeedRow">
+                        <label for="sessApproveNeed">People needed on each session</label>
+                        <input type="number" id="sessApproveNeed" min="0" max="20" value="0">
+                        <p class="wm-hours-hint" id="sessApproveNeedHint">Each week becomes a duty on the board. Fill there suggests the course's instructors first; nobody is put on until you confirm.</p>
+                    </div>
+                    <div class="form-row">
+                        <label>Room</label>
+                        <p class="wm-hours-hint" id="sessApproveRoomHint">Rooms of the right kind with a seat for every student; a room is free only if no session of the request clashes in it.</p>
+                        <div class="sess-room-list" id="sessApproveRooms" role="radiogroup" aria-label="Room"></div>
+                    </div>
+                </form>
+                <div class="side-drawer-footer">
+                    <button type="button" class="btn-drawer-cancel" id="sessApproveCancel">Cancel</button>
+                    <button type="submit" class="btn-drawer-submit" id="sessApproveConfirm" form="sessApproveForm" disabled>Approve</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Fill an extra session's duty: a suggestion to tick, for this week or every remaining week (js/session_requests.js, Phase C2) -->
+        <div class="side-drawer-overlay" id="sessFillModal" hidden>
+            <div class="side-drawer" role="dialog" aria-modal="true" aria-labelledby="sessFillTitle">
+                <div class="side-drawer-header">
+                    <div>
+                        <h3 class="side-drawer-title" id="sessFillTitle">Who takes this extra session?</h3>
+                        <p class="side-drawer-subtitle" id="sessFillSub">—</p>
+                    </div>
+                    <button type="button" class="side-drawer-close" id="sessFillClose" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                <form class="side-drawer-body" id="sessFillForm" novalidate>
+                    <p class="wm-hours-hint" id="sessFillHint">—</p>
+                    <div class="sess-room-list" id="sessFillPeople" aria-label="Staff free for this session"></div>
+                    <div class="sched-cancel-scope" id="sessFillScope" role="radiogroup" aria-label="Which weeks">
+                        <label><input type="radio" name="sessFillScope" value="one" checked> Only this week</label>
+                        <label><input type="radio" name="sessFillScope" value="series"> <span id="sessFillSeriesLabel">Every remaining week</span></label>
+                    </div>
+                </form>
+                <div class="side-drawer-footer">
+                    <button type="button" class="btn-drawer-cancel" id="sessFillCancel">Cancel</button>
+                    <button type="submit" class="btn-drawer-submit" id="sessFillConfirm" form="sessFillForm" disabled>Confirm</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Reject a session request: a reason is required (the requester is told) -->
+        <div class="side-drawer-overlay" id="sessRejectModal" hidden>
+            <div class="side-drawer" role="dialog" aria-modal="true" aria-labelledby="sessRejectTitle">
+                <div class="side-drawer-header">
+                    <div>
+                        <h3 class="side-drawer-title" id="sessRejectTitle">Reject this session request?</h3>
+                        <p class="side-drawer-subtitle" id="sessRejectSub">—</p>
+                    </div>
+                    <button type="button" class="side-drawer-close" id="sessRejectClose" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                <form class="side-drawer-body" id="sessRejectForm" novalidate>
+                    <div class="form-row">
+                        <label for="sessRejectNote">Reason (the requester is told)</label>
+                        <textarea id="sessRejectNote" rows="3" maxlength="255" required placeholder="e.g. No lab is free on Thursday afternoons"></textarea>
+                    </div>
+                </form>
+                <div class="side-drawer-footer">
+                    <button type="button" class="btn-drawer-cancel" id="sessRejectKeep">Keep it</button>
+                    <button type="submit" class="btn-drawer-submit sched-btn-danger" id="sessRejectConfirm" form="sessRejectForm">Reject request</button>
                 </div>
             </div>
         </div>

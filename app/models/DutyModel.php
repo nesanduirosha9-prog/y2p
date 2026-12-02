@@ -41,8 +41,10 @@ use PDO;
 // board and the calendars ask for a week), and every duty carries its term,
 // which its History rows copy.
 //
-// The teaching day, the same rules the Timetable Officer's session form uses
-// (timetable_officer/TimetableSessionsController DAY_START / LUNCH / DAY_END):
+// The teaching day, the rules the Timetable Officer's session form uses
+// (timetable_officer/TimetableSessionsController DAY_START / LUNCH), except
+// the end: the officer's classes may run to 7 PM (Phase E, real evening
+// classes), duties and schedule requests still end by 5 PM:
 //   - nothing starts before 8 AM
 //   - 12–1 PM is the lunch break: nothing runs in it
 //   - everything ends by 5 PM
@@ -202,7 +204,7 @@ class DutyModel
         // 1. The duties, with the course title, the requester's name and the
         //    term they belong to.
         $stmt = $pdo->prepare(
-            "SELECT d.id, d.request_id, d.requester_code, r.name AS requester_name,
+            "SELECT d.id, d.request_id, d.schedule_request_id, d.requester_code, r.name AS requester_name,
                     d.course_code, c.title AS course_name, d.title, d.room_code,
                     d.duty_date, d.start_hour, d.duration_hours, d.headcount,
                     d.week_no, d.weeks, d.term_id, t.academic_year, t.semester
@@ -265,8 +267,12 @@ class DutyModel
                 'week_no'        => (int) $r['week_no'],
                 'weeks'          => (int) $r['weeks'],
                 // The request this duty came from: the weeks of one weekly
-                // request share it. Null for a duty created by hand.
-                'series'         => $r['request_id'],
+                // request share it (a duty request, or an approved schedule
+                // request, Phase C2). Null for a duty created by hand.
+                'series'         => $r['request_id'] ?? $r['schedule_request_id'],
+                // Set when it is a week of an approved extra session
+                // (schedule request, 065): the requester teaches it.
+                'session_request' => $r['schedule_request_id'],
                 'term_id'        => $r['term_id'],
                 'term_label'     => TermModel::label($r),
             ];
@@ -282,6 +288,7 @@ class DutyModel
      * Saves a new duty and returns it in the between()/find() shape, with
      * nobody on it yet. $d:
      *   ['request_id' => null or the request's id, 'requester' => 'PRM',
+     *    'schedule_request_id' => (optional) the approved schedule request it is a week of,
      *    'course' => 'CS2201', 'title' => 'Lab Test', 'room' => 'LAB-A' or '',
      *    'date' => '2026-12-01', 'start_hour' => 10, 'duration_hours' => 2,
      *    'headcount' => 3, 'week_no' => 1, 'weeks' => 1]
@@ -298,14 +305,15 @@ class DutyModel
 
         $id = Uuid::v4();
         $pdo->prepare(
-            "INSERT INTO duties (id, term_id, request_id, requester_code, course_code, title, room_code,
+            "INSERT INTO duties (id, term_id, request_id, schedule_request_id, requester_code, course_code, title, room_code,
                                  duty_date, start_hour, duration_hours, headcount, week_no, weeks, created_by)
-             VALUES (:id, :term, :request, :requester, :course, :title, :room,
+             VALUES (:id, :term, :request, :schedreq, :requester, :course, :title, :room,
                      :date, :start, :duration, :headcount, :week_no, :weeks, :by)"
         )->execute([
             'id'        => $id,
             'term'      => $term['id'],
             'request'   => $d['request_id'],
+            'schedreq'  => $d['schedule_request_id'] ?? null,
             'requester' => $d['requester'],
             'course'    => $d['course'],
             'title'     => $d['title'],
@@ -346,14 +354,18 @@ class DutyModel
 
     /**
      * The ids of $requestId's duties dated $from or later, in date order:
-     * "this and the remaining weeks" of a weekly request.
+     * "this and the remaining weeks" of a weekly request. $requestId is a
+     * duty request's or a schedule request's id (the `series` key); both are
+     * UUIDs, so one can never match the other's column.
      */
     public function seriesFrom(string $requestId, string $from): array
     {
         $stmt = Database::getConnection()->prepare(
-            "SELECT id FROM duties WHERE request_id = :request AND duty_date >= :from ORDER BY duty_date"
+            "SELECT id FROM duties
+             WHERE (request_id = :request OR schedule_request_id = :request2) AND duty_date >= :from
+             ORDER BY duty_date, start_hour"
         );
-        $stmt->execute(['request' => $requestId, 'from' => $from]);
+        $stmt->execute(['request' => $requestId, 'request2' => $requestId, 'from' => $from]);
         return $stmt->fetchAll(PDO::FETCH_COLUMN);
     }
 

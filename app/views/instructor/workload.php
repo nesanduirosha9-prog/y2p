@@ -269,7 +269,7 @@ $typeLabels = array_values(array_unique(array_column($assignedCourses, 'type_lab
             <div class="wk-table-header">
                 <div>
                     <p><i class="fa-regular fa-calendar-check" style="color:#1a3a6b;margin-right:6px;"></i>My duties</p>
-                    <span class="wk-table-header-hint">Dated duties you are on this semester. They also show in your timetable.</span>
+                    <span class="wk-table-header-hint">Dated duties you are on this semester. They also show in your timetable, on their dates.</span>
                 </div>
                 <span class="wk-table-header-hint" id="wkDutyCount"><?= count($upcoming) ?> to come · <?= count($past) ?> done</span>
             </div>

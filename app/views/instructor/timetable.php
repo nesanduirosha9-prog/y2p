@@ -3,31 +3,21 @@
 use app\core\ViewHelpers;
 
 $days = ['mon' => 'Monday', 'tue' => 'Tuesday', 'wed' => 'Wednesday', 'thu' => 'Thursday', 'fri' => 'Friday'];
-$hours = [8, 9, 10, 11, 12, 13, 14, 15, 16];
+// Rows 8 AM to 7 PM: the real time table has practicals until 7 PM. Requests
+// may only use 8 AM to 5 PM, so the 5 and 6 PM cells are not requestable.
+$hours = [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18];
+$requestableUntil = 16;
 
-function weekDateObj(string $dayKey): DateTime
-{
-    static $offset = ['mon' => 0, 'tue' => 1, 'wed' => 2, 'thu' => 3, 'fri' => 4];
-    $monday = new DateTime('monday this week');
-    $monday->modify('+' . $offset[$dayKey] . ' days');
-    return $monday;
-}
-
-$occupied = [];
-foreach ($sessions as $s) {
-    // Map array keys to the new structure
-    $day = $s['day_of_week'];
-    $start = $s['start_hour'];
-    $duration = $s['duration_hours'];
-
-    for ($i = 0; $i < $duration; $i++) {
-        $occupied[$day][$start + $i] = $i === 0 ? $s : 'busy';
-    }
-}
+// The week shown first (StaffWeekModel, Phase D): the Clock's week. Its dates
+// head the columns; js/instructor/timetable.js draws its items and loads
+// other weeks (GET /timetable/week) when the mini calendar changes week.
+$week = $week ?? null;
+$dayDate = fn(string $key) => new DateTime($week['days'][$key]['date'] ?? 'monday this week');
 
 // Group the flat $requests rows (one per slot) into one entry per request:
 //   [['request_id', 'course_code', 'session_type', 'status', 'description', 'weeks',
-//     'decided_by', 'decided_by_name', 'decided_at', 'decision_note',
+//     'decided_by', 'decided_by_name', 'decided_at', 'decision_note', 'room_code', 'starts_on',
+//     'instructors' => ['MEM', …] (named, C2),
 //     'slots' => [['day_of_week' => 'mon', 'start_hour' => 14, 'duration_hours' => 1], …]], …]
 $requestGroups = [];
 foreach ($requests as $rs) {
@@ -44,6 +34,9 @@ foreach ($requests as $rs) {
             'decided_by_name' => $rs['decided_by_name'],
             'decided_at'      => $rs['decided_at'],
             'decision_note'   => $rs['decision_note'],
+            'room_code'       => $rs['room_code'],
+            'starts_on'       => $rs['starts_on'],
+            'instructors'     => $rs['instructors'] ? explode(',', $rs['instructors']) : [],
             'slots'           => [],
         ];
     }
@@ -79,7 +72,7 @@ $requestGroups = array_values($requestGroups); // reindex to a plain numeric arr
             <?php foreach ($days as $dayKey => $label): ?>
                 <div class="tt-grid-day-head" data-day-key="<?= $dayKey ?>">
                     <span class="tt-day-abbr"><?= strtoupper(substr($label, 0, 3)) ?></span>
-                    <span class="tt-day-num"><?= weekDateObj($dayKey)->format('j') ?></span>
+                    <span class="tt-day-num"><?= $dayDate($dayKey)->format('j') ?></span>
                 </div>
             <?php endforeach; ?>
 
@@ -87,30 +80,11 @@ $requestGroups = array_values($requestGroups); // reindex to a plain numeric arr
                 <div class="tt-grid-time <?= $h === 12 ? 'tt-time-lunch' : '' ?>" style="grid-column: 1; grid-row: <?= $rowIndex + 2 ?>;">
                     <span><?= ViewHelpers::hourLabel($h) ?></span>
                 </div>
-                <?php foreach ($days as $dayKey => $dayLabel):
-                    $cell = $occupied[$dayKey][$h] ?? null;
-                    $isLunch = $h === 12;
-                ?>
-                    <?php if ($cell === 'busy'): ?>
-                        <!-- Skip rendering for trailing hours of a multi-hour session -->
-                    <?php elseif (is_array($cell)): ?>
-                        <div class="tt-block type-<?= htmlspecialchars($cell['session_type']) ?>"
-                             style="grid-column: <?= array_search($dayKey, array_keys($days)) + 2 ?>; grid-row: <?= $rowIndex + 2 ?> / span <?= $cell['duration_hours'] ?>; cursor: pointer;"
-                             data-course-code="<?= htmlspecialchars($cell['course_code']) ?>"
-                             data-day-of-week="<?= htmlspecialchars($dayKey) ?>"
-                             data-start-hour="<?= htmlspecialchars($h) ?>">
-                            <p class="tt-block-code"><?= htmlspecialchars($cell['course_code']) ?></p>
-                            <p class="tt-block-title"><?= htmlspecialchars($cell['course_name']) ?></p>
-                            <?php if (!empty($cell['location'])): ?>
-                                <p class="tt-block-loc"><?= htmlspecialchars($cell['location']) ?></p>
-                            <?php endif; ?>
-                        </div>
-                    <?php else: ?>
-                        <div class="tt-cell <?= $isLunch ? 'tt-cell-lunch' : '' ?>"
-                             style="grid-column: <?= array_search($dayKey, array_keys($days)) + 2 ?>; grid-row: <?= $rowIndex + 2 ?>;"
-                             data-day-of-week="<?= $dayKey ?>"
-                             data-start-hour="<?= $h ?>"></div>
-                    <?php endif; ?>
+                <?php foreach ($days as $dayKey => $dayLabel): ?>
+                    <!-- An empty cell; the week's blocks are drawn over it by timetable.js. -->
+                    <div class="tt-cell <?= $h === 12 ? 'tt-cell-lunch' : '' ?>"
+                         style="grid-column: <?= array_search($dayKey, array_keys($days)) + 2 ?>; grid-row: <?= $rowIndex + 2 ?>;"
+                         <?php if ($h <= $requestableUntil): ?>data-day-of-week="<?= $dayKey ?>" data-start-hour="<?= $h ?>"<?php endif; ?>></div>
                 <?php endforeach; ?>
             <?php endforeach; ?>
 
@@ -138,6 +112,10 @@ $requestGroups = array_values($requestGroups); // reindex to a plain numeric arr
      (null when no term is published: then no new requests). -->
 <script id="requestedSlotsData" type="application/json">
 <?= json_encode($requestGroups, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>
+</script>
+<!-- The first week of the calendar (StaffWeekModel::forStaff(), Phase D). -->
+<script id="weekData" type="application/json">
+<?= json_encode($week, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>
 </script>
 <script id="requestFormData" type="application/json">
 <?= json_encode($requestForm, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>

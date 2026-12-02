@@ -21,12 +21,15 @@ use PDO;
 //   preview()  what the change would do: teaching weeks (so the hours), the new
 //              ends, and everything already booked on a day that stops being a
 //              working day (duties, leave days) or a teaching day (the dates
-//              of pending duty requests), with a token for save()
+//              of pending duty requests), with a token for save(). An
+//              approved schedule request's weeks are duties (C2): one on a
+//              day that stops TEACHING is listed with the duties
 //   save()     the same, applied in ONE transaction: the term's rows replaced,
 //              terms.weeks = the teaching weeks (the hours follow), those
 //              duties cancelled (History: "calendar change"), those request
 //              dates and leave days removed, and the people told after the
-//              commit (WorkloadNotifier)
+//              commit (WorkloadNotifier). An extra session's lost week is not
+//              moved to a later one; its requester is told.
 //
 // A calendar here: ['start' => Monday, 'weeks' => [['kind', 'name'], …] (one per
 // week, in order from the start), 'holidays' => ['YYYY-MM-DD' => name, …]].
@@ -190,10 +193,13 @@ class CalendarWriter
                 if ($d['term_id'] !== $term['id']) {
                     continue;
                 }
-                $why = AcademicCalendar::whyNot($new, $d['date'], 'working');
+                // An extra session's week (approved schedule request, C2) is
+                // a class: it stops on any day that no longer teaches.
+                $why = AcademicCalendar::whyNot($new, $d['date'], $d['session_request'] !== null ? 'teaching' : 'working');
                 if ($why !== null) {
                     $out['duties'][] = ['id' => $d['id'], 'title' => $d['duty'], 'course' => $d['course'], 'date' => $d['date'],
-                                        'requester' => $d['requester'], 'people' => $d['assigned'], 'why' => $why];
+                                        'requester' => $d['requester'], 'people' => $d['assigned'], 'why' => $why,
+                                        'session_request' => $d['session_request']];
                 }
             }
             // Pending requests: a date that is no longer a teaching day (no session runs then).
@@ -286,18 +292,30 @@ class CalendarWriter
 
     // --- the bookings a change closes -----------------------------------------------
 
-    /** Each duty on a closed day: cancelled the usual way (History "calendar change"), its lecturer told too. */
+    /**
+     * Each duty on a closed day: cancelled the usual way (History "calendar
+     * change"), its lecturer told too. An extra session's week is not moved
+     * to a later week: it is dropped, and a request left with no week from
+     * today on is closed (ScheduleRequestModel::closeIfOver()).
+     */
     private function cancelDuties(PDO $pdo, array $duties, string $by): void
     {
-        $model = new DutyModel();
+        $model    = new DutyModel();
+        $sessions = [];
         foreach ($duties as $d) {
             $duty = $model->find($d['id']);
             if ($duty === null) {
                 continue;
             }
             $model->cancel($pdo, $duty, $by, 'calendar change');     // tells the people on it
-            WorkloadNotifier::queue($duty['requester'], 'Duty cancelled',
+            WorkloadNotifier::queue($duty['requester'], $duty['session_request'] !== null ? 'Extra session cancelled' : 'Duty cancelled',
                 WorkloadNotifier::dutyLine($duty) . ' — ' . $d['why'] . ' (the academic calendar changed)', 'warning');
+            if ($duty['session_request'] !== null) {
+                $sessions[$duty['session_request']] = true;
+            }
+        }
+        foreach (array_keys($sessions) as $id) {
+            (new ScheduleRequestModel())->closeIfOver($pdo, $id);
         }
     }
 

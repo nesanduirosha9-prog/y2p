@@ -51,6 +51,7 @@ use app\controllers\coordinator\LeaveRequestsController;
 use app\controllers\coordinator\AllocationsController;
 use app\controllers\coordinator\DutyBoardController;
 use app\controllers\coordinator\DutyDecisionsController;
+use app\controllers\coordinator\ScheduleDecisionsController;
 use app\controllers\coordinator\CalendarController;
 use app\controllers\instructor\DutyRequestsController;
 
@@ -146,6 +147,10 @@ $router->get('/oldabout', function (Request $request, Response $response) {
 // staff get a read-only version. One controller picks the view by role.
 $router->get('/timetable', function (Request $request, Response $response) {
     return (new TimetableController())->index($request);
+});
+// The staff calendar's week (Phase D): GET /timetable/week?date=YYYY-MM-DD.
+$router->get('/timetable/week', function (Request $request, Response $response) {
+    return (new TimetableController())->week($request, $response);
 });
 $router->post('/timetable/scheduleRequest', function (Request $request, Response $response) {
     return (new TimetableController())->scheduleRequest($request);
@@ -306,13 +311,14 @@ $router->post('/workload/courses/{code}/copy-settings', function (Request $reque
 // {id} paths differ in segment count or in a literal last segment, so none
 // can shadow another:
 //   POST /workload/duties (2) · /workload/duties/allocate-week (3)
-//   POST /workload/duties/{id}/fill|staff|cover|replace|cancel (4, literal last segment)
+//   POST /workload/duties/{id}/fill|staff|cover|replace|cancel|confirm (4, literal last segment)
+//   GET  /workload/duties/{id}/candidates|suggest (4, literal last segment)
 //   DELETE /workload/duties/{id}/staff/{code} (5)
 //   POST /workload/requests/approve (3) · /workload/requests/{id}/reject (4)
 $router->post('/workload/duties', function (Request $request, Response $response) {
     return (new DutyBoardController())->add($request, $response);
 });
-// GET /workload/duties/{id}/candidates (4 segments, GET): no other GET under /workload/duties.
+// GET /workload/duties/{id}/candidates (4 segments, GET); …/suggest is the only other GET there.
 $router->get('/workload/duties/{id}/candidates', function (Request $request, Response $response, array $params) {
     return (new DutyBoardController())->candidates($request, $response, $params);
 });
@@ -327,6 +333,18 @@ $router->post('/workload/requests/approve', function (Request $request, Response
 });
 $router->post('/workload/requests/{id}/reject', function (Request $request, Response $response, array $params) {
     return (new DutyDecisionsController())->reject($request, $response, $params);
+});
+// Schedule requests (extra weekly sessions from the staff Timetable tab):
+// the Coordinator's decision, in the Duties tab (Phase C). Their own prefix,
+// so nothing under /workload/requests can shadow them.
+$router->get('/workload/schedule-requests/{id}/rooms', function (Request $request, Response $response, array $params) {
+    return (new ScheduleDecisionsController())->rooms($request, $response, $params);
+});
+$router->post('/workload/schedule-requests/{id}/approve', function (Request $request, Response $response, array $params) {
+    return (new ScheduleDecisionsController())->approve($request, $response, $params);
+});
+$router->post('/workload/schedule-requests/{id}/reject', function (Request $request, Response $response, array $params) {
+    return (new ScheduleDecisionsController())->reject($request, $response, $params);
 });
 // Duty requests from the Assign Staff panel (academic staff: a course's
 // lecturers and instructors). GET and DELETE never meet the POSTs above, and
@@ -358,6 +376,14 @@ $router->post('/workload/duties/{id}/cover', function (Request $request, Respons
 });
 $router->post('/workload/duties/{id}/replace', function (Request $request, Response $response, array $params) {
     return (new DutyBoardController())->replace($request, $response, $params);
+});
+// An extra session's duty (approved schedule request, Phase C2): a
+// suggestion first, then the Coordinator confirms it for one week or all.
+$router->get('/workload/duties/{id}/suggest', function (Request $request, Response $response, array $params) {
+    return (new ScheduleDecisionsController())->suggest($request, $response, $params);
+});
+$router->post('/workload/duties/{id}/confirm', function (Request $request, Response $response, array $params) {
+    return (new ScheduleDecisionsController())->confirm($request, $response, $params);
 });
 
 // --- Evaluations -----------------------------------------------------------

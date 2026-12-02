@@ -1,5 +1,5 @@
 <?php
-// workload/duties.php: the Duties tab: requests waiting for approval, then the board of upcoming duties.
+// workload/duties.php: the Duties tab: duty requests and session requests waiting for approval, then the board of upcoming duties.
 // Part of workload_distribution.php (split out on 2026-11-29, unchanged);
 // it uses that view's variables ($canEdit, $panel(), $schedulerData, ...).
 ?>
@@ -34,6 +34,32 @@
                             </tr>
                         </thead>
                         <tbody id="requestsBody"></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Schedule requests: extra weekly sessions the staff asked for on
+                 their Timetable tab (Phase C, js/session_requests.js). Hidden when none is waiting. -->
+            <div class="dir-card sched-card sched-requests-card" id="sessionRequestsCard" hidden>
+                <div class="sched-panel-header">
+                    <div>
+                        <h3>Session requests (<span id="sessionRequestsCount">0</span>)</h3>
+                        <p class="page-head-sub">Extra weekly sessions asked for on the staff Timetable tab. Approving picks the start week and a free room; it then shows on the requester's timetable for those weeks only. Rejecting tells them why.</p>
+                    </div>
+                </div>
+                <div class="dir-scroll">
+                    <table class="dir-table" id="sessionRequestsTable">
+                        <thead>
+                            <tr>
+                                <th style="width:120px;">Requested by</th>
+                                <th style="min-width:220px;">Course</th>
+                                <th style="min-width:170px;">Slots</th>
+                                <th style="width:110px;">Weeks</th>
+                                <th style="width:110px;">Students</th>
+                                <th style="width:170px;text-align:right;"></th>
+                            </tr>
+                        </thead>
+                        <tbody id="sessionRequestsBody"></tbody>
                     </table>
                 </div>
             </div>
@@ -76,6 +102,6 @@
                         <tbody id="dutyGrid"></tbody>
                     </table>
                 </div>
-                <p class="dir-empty" id="dutyEmpty" hidden>No upcoming duties this week. Approve a request or add one by hand.</p>
+                <p class="dir-empty" id="dutyEmpty" hidden>No upcoming duties or extra sessions this week. Approve a request or add a duty by hand.</p>
             </div>
         </section>

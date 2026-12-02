@@ -172,8 +172,12 @@
         sendJson('POST', '/workload/requests/' + encodeURIComponent(r.id) + '/reject', { note: el('rejectNote').value.trim() })
             .then(data => {
                 if (data.state) DS.setState(data.state);
-                requests = requests.filter(x => x.id !== r.id && !(r.group_id && x.group_id === r.group_id));   // a group is rejected as one
-                selected.delete(r.id);
+                // A group is rejected as one: drop every member from the list
+                // AND from the selection, or Approve selected would still send
+                // the other groups' ids (Phase F).
+                const gone = requests.filter(x => x.id === r.id || (r.group_id && x.group_id === r.group_id));
+                gone.forEach(x => selected.delete(x.id));
+                requests = requests.filter(x => !gone.includes(x));
                 closeModal('rejectModal');
                 rejecting = null;
                 render();
@@ -207,6 +211,9 @@
 
     // Reject drawer: the red button (or Enter) sends it; Keep it closes.
     el('rejectForm').addEventListener('submit', e => { e.preventDefault(); sendReject(); });
+
+    // session_requests.js adds its own to the tab badge, so it needs this count.
+    DS.dutyRequestCount = () => requests.length;
 
     // Redrawn with everything else (the tab badge counts them), and first drawn now.
     DS.hooks.requests.push(renderRequests);

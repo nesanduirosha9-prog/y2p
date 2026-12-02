@@ -22,23 +22,30 @@ class TimetableSessionModel
      *
      * Shape matches what timetable/index.php expects (was TimetableController::sessions()).
      * `location` is now the room's own code (joined from `rooms`).
+     * Twin courses (migration 066), read through the course_sessions view:
+     *   'owner' the course the row is stored under. On the SCS twin's grid a
+     *           shared class shows under the twin's code with owner = the IS
+     *           course: it is edited there, so the grid shows it read-only.
+     *   'twin'  the other course of a shared class ('ENH1303' on EN1203's
+     *           block, 'EN1203' on ENH1303's), else null.
      */
     public function forDeptSemYear(string $dept, int $sem, int $year): array
     {
         $pdo = Database::getConnection();
         $stmt = $pdo->prepare(
-            "SELECT ts.day_of_week, ts.start_hour, ts.duration_hours,
-                    r.code AS room_code, ts.session_type, c.code, c.title
-             FROM timetable_sessions ts
-             JOIN courses c ON c.code = ts.course_code
-             JOIN rooms r   ON r.code = ts.room_code
-             WHERE ts.department = :dept AND ts.semester = :sem AND ts.year_of_study = :year
-             ORDER BY ts.day_of_week, ts.start_hour"
+            "SELECT cs.day_of_week, cs.start_hour, cs.duration_hours,
+                    cs.room_code, cs.session_type, c.code, c.title, cs.row_course,
+                    (SELECT MIN(t.code) FROM courses t WHERE t.taught_with = cs.course_code) AS twin
+             FROM course_sessions cs
+             JOIN courses c ON c.code = cs.course_code
+             WHERE cs.department = :dept AND cs.semester = :sem AND cs.year_of_study = :year
+             ORDER BY cs.day_of_week, cs.start_hour"
         );
         $stmt->execute(['dept' => $dept, 'sem' => $sem, 'year' => $year]);
 
         $out = [];
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $shared = $row['row_course'] !== $row['code'];
             $out[] = [
                 'day' => $row['day_of_week'],
                 'start' => (int) $row['start_hour'],
@@ -47,6 +54,8 @@ class TimetableSessionModel
                 'title' => $row['title'],
                 'location' => $row['room_code'],
                 'type' => $row['session_type'],
+                'owner' => $row['row_course'],
+                'twin' => $shared ? $row['row_course'] : $row['twin'],
             ];
         }
         return $out;
@@ -58,23 +67,27 @@ class TimetableSessionModel
      * as forStaffManager(). The courses they instruct come from
      * CourseWorkloadModel::sessionsForInstructor() (TimetableController
      * merges the two).
+     * A twin course's shared classes count as its own (course_sessions,
+     * migration 066); 'row_course' is the course the row is stored under, so
+     * someone lecturing both twins can show the one class once.
      */
     public function forLecturer(string $staffCode, int $semester): array
     {
         $stmt = Database::getConnection()->prepare(
-            "SELECT DISTINCT ts.course_code, c.title, ts.day_of_week, ts.start_hour, ts.duration_hours, ts.session_type
-             FROM timetable_sessions ts
+            "SELECT DISTINCT ts.course_code, ts.row_course, c.title, ts.day_of_week, ts.start_hour, ts.duration_hours, ts.session_type
+             FROM course_sessions ts
              JOIN courses c ON c.code = ts.course_code
              JOIN course_staff cs ON cs.course_code = ts.course_code
                                  AND cs.staff_code = :staff AND cs.assignment_role = 'lecturer'
              WHERE ts.semester = :sem
-             ORDER BY FIELD(ts.day_of_week, 'mon', 'tue', 'wed', 'thu', 'fri'), ts.start_hour"
+             ORDER BY FIELD(ts.day_of_week, 'mon', 'tue', 'wed', 'thu', 'fri'), ts.start_hour, ts.course_code"
         );
         $stmt->execute(['staff' => $staffCode, 'sem' => $semester]);
         $out = [];
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
             $out[] = [
                 'course_code'    => $row['course_code'],
+                'row_course'     => $row['row_course'],
                 'course_name'    => $row['title'],
                 'day_of_week'    => $row['day_of_week'],
                 'start_hour'     => (int) $row['start_hour'],
@@ -163,8 +176,11 @@ class TimetableSessionModel
 
     /**
      * The courses $staff may request slots for: the ones they lecture or
-     * instruct (course_staff) in the term's semester.
-     *   [['code' => 'SCS2201', 'title' => '…', 'year_of_study' => 2], …]
+     * instruct (course_staff) in the term's semester, each with the
+     * instructors the request may name (Phase C2): the course's instructors
+     * this term from Allocations (CourseWorkloadModel), $staff left out.
+     *   [['code' => 'SCS2201', 'title' => '…', 'year_of_study' => 2,
+     *     'instructors' => [['code' => 'MEM', 'name' => '…'], …]], …]
      */
     public function requestableCourses(string $staff, array $term): array
     {
@@ -176,8 +192,18 @@ class TimetableSessionModel
              ORDER BY c.code"
         );
         $stmt->execute(['staff' => $staff, 'sem' => (int) $term['semester']]);
-        return array_map(fn($c) => ['code' => $c['code'], 'title' => $c['title'], 'year_of_study' => (int) $c['year_of_study']],
-                         $stmt->fetchAll(PDO::FETCH_ASSOC));
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        if ($rows === []) {
+            return [];
+        }
+        $workload = array_column((new CourseWorkloadModel())->courses($term), null, 'code');
+        $names    = Database::getConnection()->query("SELECT code, name FROM staff")->fetchAll(PDO::FETCH_KEY_PAIR);
+        return array_map(fn($c) => [
+            'code' => $c['code'], 'title' => $c['title'], 'year_of_study' => (int) $c['year_of_study'],
+            'instructors' => array_values(array_map(
+                fn($code) => ['code' => $code, 'name' => $names[$code] ?? $code],
+                array_filter($workload[$c['code']]['instructors'] ?? [], fn($code) => $code !== $staff))),
+        ], $rows);
     }
 
     /** The term's teaching weeks not over yet (their Friday is today or later): the most a request may ask for. */
@@ -190,7 +216,8 @@ class TimetableSessionModel
     /**
      * Checks a request's fields, as sent by the panel, and returns them clean:
      *   ['code' => 200, 'course_code', 'year_of_study', 'session_type', 'weeks', 'description',
-     *    'slots' => [['day_of_week' => 'mon', 'start_hour' => 10, 'duration_hours' => 2], …]]
+     *    'slots' => [['day_of_week' => 'mon', 'start_hour' => 10, 'duration_hours' => 2], …],
+     *    'instructors' => ['MEM', …]]
      * or ['code' => 422, 'message' => '…'] for the first problem found.
      * $ignoreId is the request being edited, so it never clashes with itself.
      */
@@ -232,6 +259,13 @@ class TimetableSessionModel
             return $bad('The description is too long (1000 characters at most).');
         }
 
+        // 4b. The instructors named (optional, C2): the course's instructors this term.
+        $named = $body['instructors'] ?? [];
+        $may   = array_column($course['instructors'], 'code');
+        if (!is_array($named) || array_filter($named, fn($c) => !is_string($c) || !in_array($c, $may, true)) !== []) {
+            return $bad("Name only the course's instructors this term.");
+        }
+
         // 5. The slots: 1 to 10, each Mon–Fri, starting 8:00–16:00 and ending by 17:00.
         $raw = $body['slots'] ?? null;
         if (!is_array($raw) || $raw === [] || count($raw) > 10) {
@@ -245,6 +279,11 @@ class TimetableSessionModel
             if (!in_array($day, ['mon', 'tue', 'wed', 'thu', 'fri'], true) || $start === false || $dur === false
                 || $start < 8 || $start > 16 || $dur < 1 || $start + $dur > 17) {
                 return $bad('Each slot must be Monday to Friday, start from 8:00 and end by 17:00.');
+            }
+            // The 12–1 lunch break holds no class (and an approved request's
+            // weeks become duties, which can't run through it: 046).
+            if ($start < 13 && $start + $dur > 12) {
+                return $bad("Nothing can be held in the 12:00–13:00 lunch break.");
             }
             $slots[] = ['day_of_week' => $day, 'start_hour' => $start, 'duration_hours' => $dur];
         }
@@ -265,7 +304,8 @@ class TimetableSessionModel
         }
 
         return ['code' => 200, 'course_code' => $course['code'], 'year_of_study' => $course['year_of_study'],
-                'session_type' => $type, 'weeks' => $weeks, 'description' => $description, 'slots' => $slots];
+                'session_type' => $type, 'weeks' => $weeks, 'description' => $description, 'slots' => $slots,
+                'instructors' => array_values(array_unique($named))];
     }
 
     /**
@@ -274,15 +314,18 @@ class TimetableSessionModel
      *   - a class this semester of the requester or of the course's lecturers;
      *   - a class this semester of the course's year (IS and CS together);
      *   - an open (pending/approved) request of the same year or the same requester.
+     * Classes come from the course_sessions view (migration 066): a twin's
+     * lecturers are busy in the class it shares with its IS course.
+     * Public: ScheduleRequestModel::approve() runs it again under its lock.
      */
-    private function requestClash(array $s, string $staff, array $course, array $term, ?string $ignoreId): ?string
+    public function requestClash(array $s, string $staff, array $course, array $term, ?string $ignoreId): ?string
     {
         $pdo = Database::getConnection();
         $at  = ['day' => $s['day_of_week'], 'start' => $s['start_hour'], 'end' => $s['start_hour'] + $s['duration_hours']];
 
         $stmt = $pdo->prepare(
             "SELECT x.course_code, x.year_of_study = :year AS same_year
-             FROM timetable_sessions x
+             FROM course_sessions x
              WHERE x.semester = :sem AND x.day_of_week = :day
                AND x.start_hour < :end AND :start < x.start_hour + x.duration_hours
                AND (x.year_of_study = :year2
@@ -342,6 +385,7 @@ class TimetableSessionModel
                 'description' => $clean['description'] === '' ? null : $clean['description'],
             ]);
             $this->insertRequestSlots($pdo, $id, $clean['slots']);
+            $this->insertRequestStaff($pdo, $id, $clean['instructors']);
             $pdo->commit();
             return ['code' => 200, 'id' => $id];
         } catch (\Throwable $e) {
@@ -384,6 +428,8 @@ class TimetableSessionModel
             ]);
             $pdo->prepare("DELETE FROM timetable_schedule_request_slots WHERE request_id = :id")->execute(['id' => $id]);
             $this->insertRequestSlots($pdo, $id, $clean['slots']);
+            $pdo->prepare("DELETE FROM timetable_schedule_request_staff WHERE request_id = :id")->execute(['id' => $id]);
+            $this->insertRequestStaff($pdo, $id, $clean['instructors']);
             $pdo->commit();
             return ['code' => 200];
         } catch (\Throwable $e) {
@@ -456,6 +502,15 @@ class TimetableSessionModel
         }
     }
 
+    /** The instructors a request names (065), to go on each week's duty once approved. */
+    private function insertRequestStaff(PDO $pdo, string $id, array $codes): void
+    {
+        $stmt = $pdo->prepare("INSERT INTO timetable_schedule_request_staff (request_id, staff_code) VALUES (:id, :code)");
+        foreach ($codes as $code) {
+            $stmt->execute(['id' => $id, 'code' => $code]);
+        }
+    }
+
     private const DAY_ORDER = ['mon' => 1, 'tue' => 2, 'wed' => 3, 'thu' => 4, 'fri' => 5];
 
     /** "Mon 10:00–12:00". */
@@ -467,7 +522,9 @@ class TimetableSessionModel
     /**
      * This person's requests in the current term, one row per slot
      * (pending, approved and rejected; withdrawn ones are left out), with the
-     * decision: who decided (code and name), when, and the note.
+     * instructors it names ('MEM,TSS' or null, C2), the
+     * decision: who decided (code and name), when, the note, and for an
+     * approved one the room and the start Monday (064, Phase C).
      * No published term -> none.
      */
     public function getRequestsForStaff(string $staffCode): array
@@ -480,7 +537,9 @@ class TimetableSessionModel
         $stmt = Database::getConnection()->prepare(
             "SELECT r.id AS request_id, r.course_code, r.session_type, r.status, r.description,
                     r.for_how_many_weeks AS weeks, r.decision_note, r.decided_by, d.name AS decided_by_name,
-                    r.decided_at, s.day_of_week, s.start_hour, s.duration_hours
+                    r.decided_at, r.room_code, r.starts_on, s.day_of_week, s.start_hour, s.duration_hours,
+                    (SELECT GROUP_CONCAT(n.staff_code ORDER BY n.staff_code)
+                     FROM timetable_schedule_request_staff n WHERE n.request_id = r.id) AS instructors
              FROM timetable_schedule_requests r
              JOIN timetable_schedule_request_slots s ON s.request_id = r.id
              LEFT JOIN staff d ON d.code = r.decided_by
@@ -509,25 +568,55 @@ class TimetableSessionModel
      * only stops two sessions *starting* in one room at the same hour.
      * $ignore is the original key of the session being edited, so it never
      * clashes with itself. Returns ['course_code','room_code','start_hour'] or null.
+     *
+     * Phase E:
+     *   - Cohorts come from the course_sessions view (migration 066), so a
+     *     class an IS course shares with its SCS twin also keeps the twin's
+     *     year busy, and a session of the IS course is checked against the
+     *     twin's year too (its students attend it).
+     *   - The course's own rows at the same start and length in OTHER rooms
+     *     are not a clash: a practical held in LABA, LABB and LABC is three
+     *     rows of one class. The same room still is (the key would refuse it).
      */
     public function findClash(array $d, ?array $ignore = null): ?array
     {
-        $sql = "SELECT course_code, room_code, start_hour
-                FROM timetable_sessions
-                WHERE day_of_week = :day
-                  AND start_hour < :end_hour
-                  AND start_hour + duration_hours > :start_hour
-                  AND (room_code = :room
-                       OR (department = :dept AND semester = :sem AND year_of_study = :year))";
+        $pdo = Database::getConnection();
+
+        // The years the session's students come from: its own, plus each SCS
+        // twin that shares this course's classes.
+        $cohorts = [[$d['department'], (int) $d['year_of_study']]];
+        $twins = $pdo->prepare("SELECT department, year_of_study FROM courses WHERE taught_with = :course");
+        $twins->execute(['course' => $d['course_code']]);
+        foreach ($twins->fetchAll(PDO::FETCH_NUM) as [$dept, $year]) {
+            $cohorts[] = [$dept, (int) $year];
+        }
+        $cohortSql = [];
         $params = [
             'day' => $d['day_of_week'],
             'start_hour' => $d['start_hour'],
             'end_hour' => $d['start_hour'] + $d['duration_hours'],
             'room' => $d['room_code'],
-            'dept' => $d['department'],
             'sem' => $d['semester'],
-            'year' => $d['year_of_study'],
+            'course' => $d['course_code'],
+            's_start' => $d['start_hour'],
+            's_len' => $d['duration_hours'],
+            's_room' => $d['room_code'],
         ];
+        foreach ($cohorts as $i => [$dept, $year]) {
+            $cohortSql[] = "(department = :dept$i AND year_of_study = :year$i)";
+            $params["dept$i"] = $dept;
+            $params["year$i"] = $year;
+        }
+
+        $sql = "SELECT course_code, room_code, start_hour
+                FROM course_sessions
+                WHERE day_of_week = :day
+                  AND start_hour < :end_hour
+                  AND start_hour + duration_hours > :start_hour
+                  AND (room_code = :room
+                       OR (semester = :sem AND (" . implode(' OR ', $cohortSql) . ")))
+                  AND NOT (row_course = :course AND start_hour = :s_start
+                           AND duration_hours = :s_len AND room_code <> :s_room)";
         if ($ignore !== null) {
             $sql .= " AND NOT (room_code = :i_room AND day_of_week = :i_day AND start_hour = :i_hour)";
             $params += [
@@ -537,7 +626,6 @@ class TimetableSessionModel
             ];
         }
 
-        $pdo = Database::getConnection();
         $stmt = $pdo->prepare($sql . " LIMIT 1");
         $stmt->execute($params);
         $row = $stmt->fetch(PDO::FETCH_ASSOC);

@@ -8,6 +8,7 @@ use app\models\CourseWorkloadModel;
 use app\models\CoverModel;
 use app\models\WorkloadRules;
 use app\models\DutyModel;
+use app\models\ScheduleRequestModel;
 use app\models\TermModel;
 
 // DutyAllocator: who can take a duty, and who should. A port of
@@ -19,7 +20,9 @@ use app\models\TermModel;
 //
 // For one duty:
 //   1. the date must be a weekday (Monday to Friday)
-//   2. keep only staff free in EVERY slot of the duty   (AvailabilityModel)
+//   2. keep only staff free in EVERY slot of the duty   (AvailabilityModel,
+//      plus the sessions they cover (Phase 9) and their approved extra
+//      sessions from schedule requests (Phase C), both by date)
 //   3. drop anyone on leave that date                   (leave)
 //   4. drop anyone inactive or temporarily paused       (roster)
 //   5. drop anyone already on another duty that date at an overlapping slot
@@ -43,6 +46,7 @@ class DutyAllocator
     private array $hours = [];        // code => weekly course hours
     private ?array $term;             // whose academic calendar says which days teach (null: every weekday)
     private array $covers = [];      // CoverModel::forTerm() items: sessions someone covers on a date
+    private array $extra = [];       // ScheduleRequestModel::approvedBetween(): approved extra sessions, by date
 
     /**
      * $term: the term whose academic calendar decides the days (AcademicCalendar).
@@ -52,11 +56,14 @@ class DutyAllocator
      * every weekday teaches.
      * $covers: the term's cover items (CoverModel::forTerm()). Someone
      * covering a colleague's session is busy at that date and time.
+     * $extra: approved schedule requests' dated sessions (Phase C). The
+     * requester is busy then, like in their own sessions.
      */
-    public function __construct(array $roster, array $availability, array $leave, array $duties, array $load, ?array $term = null, array $covers = [])
+    public function __construct(array $roster, array $availability, array $leave, array $duties, array $load, ?array $term = null, array $covers = [], array $extra = [])
     {
         $this->term = $term;
         $this->covers = $covers;
+        $this->extra = $extra;
         foreach ($roster as $s) {
             $this->staff[$s['code']] = $s;
         }
@@ -102,7 +109,8 @@ class DutyAllocator
             // Covers count (Phase 9), as on the matrix.
             WorkloadRules::staffLoad($roster, $courses, [], $covers),
             $term,
-            $covers
+            $covers,
+            $term === null ? [] : (new ScheduleRequestModel())->approvedBetween($monday, $friday, $term)
         );
     }
 
@@ -225,6 +233,26 @@ class DutyAllocator
         return null;
     }
 
+    /**
+     * The approved extra session (schedule request) $code holds on $iso
+     * during any of $slots, as "SCS3313 practical", or null.
+     */
+    public function extraSessionOn(string $code, string $iso, array $slots): ?string
+    {
+        foreach ($this->extra as $e) {
+            if ($e['code'] !== $code || $e['date'] !== $iso) {
+                continue;
+            }
+            foreach ($slots as $slot) {
+                $hour = DutyModel::SLOT_HOURS[$slot] ?? null;
+                if ($hour !== null && $hour >= $e['start_hour'] && $hour < $e['end_hour']) {
+                    return $e['course'] . ' ' . $e['type'];
+                }
+            }
+        }
+        return null;
+    }
+
     /** The cover $code named on their leave for $iso, or null. */
     public function coverFor(string $code, string $iso): ?string
     {
@@ -266,6 +294,10 @@ class DutyAllocator
         $covering = $this->coveringOn($code, $duty['date'], $duty['slots']);
         if ($covering !== null) {
             $out[] = "Covering $covering's session";
+        }
+        $extra = $this->extraSessionOn($code, $duty['date'], $duty['slots']);
+        if ($extra !== null) {
+            $out[] = "Has an extra $extra";
         }
         if ($this->clashesOn($code, $duty['date'], $duty['slots'], $duty['id'])) {
             $out[] = 'Already booked that day';

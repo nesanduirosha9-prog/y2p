@@ -112,6 +112,7 @@ $panel = fn(string ...$t) => in_array($tab, $t, true) ? '' : 'hidden';
     <script type="application/json" id="schedData"><?= json_encode($schedulerData) ?></script>
     <script src="/js/scheduler.js"></script>
     <script src="/js/duty_requests.js"></script>
+    <script src="/js/session_requests.js"></script>
     <script src="/js/whos_free.js"></script>
 <?php endif; ?>
 <!-- Last: its first show() fires hub:tab, which scheduler.js must already hear. -->

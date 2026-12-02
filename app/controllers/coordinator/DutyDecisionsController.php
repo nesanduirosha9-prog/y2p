@@ -11,6 +11,7 @@ use app\core\Response;
 use app\models\AcademicCalendar;
 use app\models\DutyModel;
 use app\models\DutyRequestModel;
+use app\models\ScheduleRequestModel;
 use app\services\DutyAllocator;
 use app\services\WorkloadNotifier;
 
@@ -93,6 +94,7 @@ class DutyDecisionsController extends Controller
         $results  = [];
         $approved = [];
         $skipped  = [];
+        $notices  = [];   // group id (or request id) => ['req' => first approved member, 'duties' => count]
 
         $pdo = Database::getConnection();
         $pdo->beginTransaction();
@@ -177,9 +179,17 @@ class DutyDecisionsController extends Controller
 
                 $reqModel->markApproved($pdo, $req['id'], $_SESSION['staff_code']);
                 $approved[] = $req['id'];
-                if (($req['group_no'] ?? 1) <= 1)   // a grouped request is told once, with group 1
-                $this->tellRequester($req, 'Duty request approved',
-                    $req['duty'] . ' · ' . $req['course'] . ': ' . count($dates) . ' dut' . (count($dates) === 1 ? 'y' : 'ies') . ' scheduled', 'success');
+                // A grouped request is told once, with every group's duties
+                // counted. Keyed by the group, not by group 1: before Phase F
+                // only group 1 sent the notice, so nobody was told when group
+                // 1 had been decided earlier or had no date left.
+                $key = $gid ?? $req['id'];
+                $notices[$key] ??= ['req' => $req, 'duties' => 0];
+                $notices[$key]['duties'] += count($dates);
+            }
+            foreach ($notices as $n) {
+                $this->tellRequester($n['req'], 'Duty request approved',
+                    $n['req']['duty'] . ' · ' . $n['req']['course'] . ': ' . $n['duties'] . ' dut' . ($n['duties'] === 1 ? 'y' : 'ies') . ' scheduled', 'success');
             }
             $pdo->commit();
             WorkloadNotifier::flush();
@@ -218,21 +228,34 @@ class DutyDecisionsController extends Controller
             return;
         }
 
+        // A grouped request is rejected as one (the requester is told once),
+        // in one transaction (Phase F): before, the other groups were
+        // rejected one by one after the first, so a failure part-way left a
+        // request half rejected.
         $model = new DutyRequestModel();
         $req   = $model->find($id);
-        if ($req === null || !$model->reject($id, $_SESSION['staff_code'], $note === '' ? null : $note)) {
-            $response->json(['success' => false, 'message' => 'That request is not waiting for a decision.'], 404);
+        $pdo   = Database::getConnection();
+        $pdo->beginTransaction();
+        try {
+            if ($req === null || !$model->reject($id, $_SESSION['staff_code'], $note === '' ? null : $note)) {
+                $pdo->rollBack();
+                $response->json(['success' => false, 'message' => 'That request is not waiting for a decision.'], 404);
+                return;
+            }
+            foreach ($model->groupIds($id) as $other) {
+                if ($other !== $id) {
+                    $model->reject($other, $_SESSION['staff_code'], $note === '' ? null : $note);
+                }
+            }
+            $this->tellRequester($req, 'Duty request rejected',
+                $req['duty'] . ' · ' . $req['course'] . ($note === '' ? '' : ': ' . $note), 'warning');
+            $pdo->commit();
+        } catch (\Throwable $e) {
+            $pdo->rollBack();
+            WorkloadNotifier::discard();
+            $this->saveFailed($response);
             return;
         }
-        // A grouped request is rejected as one (the requester is told once).
-        foreach ($model->groupIds($id) as $other) {
-            if ($other !== $id) {
-                $model->reject($other, $_SESSION['staff_code'], $note === '' ? null : $note);
-            }
-        }
-
-        $this->tellRequester($req, 'Duty request rejected',
-            $req['duty'] . ' · ' . $req['course'] . ($note === '' ? '' : ': ' . $note), 'warning');
         WorkloadNotifier::flush();
 
         $response->json(['success' => true, 'rejected' => $id, 'state' => self::boardState()]);
@@ -246,7 +269,8 @@ class DutyDecisionsController extends Controller
      * Why a grouped or extra-session request's room can't be booked now, or
      * null. Its room must have no duty at an overlapping time on any of its
      * dates (duties created earlier in this approval included: same
-     * transaction), and, for an extra session, no other course's timetable
+     * transaction), no approved schedule request's session in it then
+     * (Phase C), and, for an extra session, no other course's timetable
      * class then. A plain request for a session's own room is not checked:
      * more people for an existing session share its room on purpose.
      */
@@ -264,8 +288,16 @@ class DutyDecisionsController extends Controller
             "SELECT course_code FROM timetable_sessions WHERE room_code = :room AND day_of_week = :day AND course_code <> :course
              AND start_hour < :end AND start_hour + duration_hours > :start LIMIT 1"
         );
+        $extra = $req['dates'] === [] ? []
+            : (new ScheduleRequestModel())->approvedBetween(min($req['dates']), max($req['dates']));
         foreach ($req['dates'] as $date) {
             $label = (new \DateTimeImmutable($date))->format('D j M');
+            foreach ($extra as $e) {
+                if ($e['room'] === $req['room'] && $e['date'] === $date
+                    && $e['start_hour'] < $end && $req['start_hour'] < $e['end_hour']) {
+                    return $req['room'] . ' has an approved ' . $e['course'] . ' ' . $e['type'] . ' on ' . $label . ' at that time';
+                }
+            }
             $duty->execute(['room' => $req['room'], 'date' => $date, 'start' => $req['start_hour'], 'end' => $end]);
             if ($duty->fetchColumn() !== false) {
                 return $req['room'] . ' is already booked on ' . $label . ' at that time';

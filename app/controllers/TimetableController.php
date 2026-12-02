@@ -2,11 +2,16 @@
 
 namespace app\controllers;
 
+use app\core\Clock;
 use app\core\Controller;
 use app\core\Request;
+use app\core\Response;
 use app\models\CourseModel;
+use app\models\CourseWorkloadModel;
 use app\models\NotificationModel;
 use app\models\RoomModel;
+use app\models\StaffWeekModel;
+use app\models\TermModel;
 use app\models\TimetableSessionModel;
 use app\services\WorkloadNotifier;
 
@@ -104,12 +109,15 @@ class TimetableController extends Controller
     $role = $_SESSION['role'];
     $copy = self::COPY[$role];
 
+    // The semester defaults to the current term's (Phase E): every real
+    // session is in semester 2, so opening on 1 showed an empty grid.
+    $currentSem = CourseWorkloadModel::semesterNumber();
     $dept = $request->getQueryParams()['dept'] ?? 'cs';
-    $sem = (int) ($request->getQueryParams()['sem'] ?? 1);
+    $sem = (int) ($request->getQueryParams()['sem'] ?? $currentSem);
     $year = (int) ($request->getQueryParams()['year'] ?? 1);
 
     $dept = in_array($dept, ['cs', 'is'], true) ? $dept : 'cs';
-    $sem = in_array($sem, [1, 2], true) ? $sem : 1;
+    $sem = in_array($sem, [1, 2], true) ? $sem : $currentSem;
     $year = in_array($year, [1, 2, 3, 4], true) ? $year : 1;
 
     $sessionModel = new TimetableSessionModel();
@@ -117,24 +125,14 @@ class TimetableController extends Controller
     $requests = []; // officers have none — only academic staff send schedule requests
     $requestForm = null;
     if ($role === 'academic_staff') {
-        // The person's own teaching (decided 2026-12-02): every session of
-        // the courses they lecture, plus the sessions they attend as an
-        // instructor this term (their course's type: labs, tutorials, …).
-        // Not managed_by_code, which is the Timetable Officer who scheduled it.
+        // Their calendar (Phase D): the week of today (Clock), by date. The
+        // page draws it and loads other weeks from GET /timetable/week
+        // (StaffWeekModel: their classes on teaching days, covers, approved
+        // extra sessions, duties, leave). No weekly template any more.
         $me   = $_SESSION['staff_code'];
         $term = \app\models\TermModel::current();
-        $sessions = $sessionModel->forLecturer($me, \app\models\CourseWorkloadModel::semesterNumber());
-        if ($term !== null) {
-            $seen = [];
-            foreach ($sessions as $x) {
-                $seen[$x['course_code'] . '|' . $x['day_of_week'] . '|' . $x['start_hour']] = true;
-            }
-            foreach ((new \app\models\CourseWorkloadModel())->sessionsForInstructor($me, $term) as $x) {
-                if (!isset($seen[$x['course_code'] . '|' . $x['day_of_week'] . '|' . $x['start_hour']])) {
-                    $sessions[] = $x;
-                }
-            }
-        }
+        $sessions = [];
+        $week = (new StaffWeekModel())->forStaff($me, Clock::today(), $term);
         $requests = $sessionModel->getRequestsForStaff($_SESSION['staff_code']);
 
         // What the request panel offers: the courses they teach this term,
@@ -179,13 +177,41 @@ class TimetableController extends Controller
             'sessions' => $sessions,
             'requests' => $requests,
             'requestForm' => $requestForm,
+            'week' => $week ?? null,
         ];
 
     if ($role === 'timetable_officer') {
         $params['rooms'] = (new \app\models\RoomModel())->all();
+        // The Academic Year list: the years in `terms`, newest first, and the
+        // current term's. Sessions are one live time table (no term column
+        // yet), so only the current year has a grid; the page says so for
+        // the others.
+        $current = TermModel::current();
+        $params['currentYear'] = $current['academic_year'] ?? null;
+        $params['currentTerm'] = $current === null ? null : TermModel::label($current);
+        $params['academicYears'] = array_values(array_unique(array_column(TermModel::all(), 'academic_year')));
     }
 
     return $this->render($copy['view'], $params);
+    }
+
+    /**
+     * GET /timetable/week?date=YYYY-MM-DD (academic staff, JSON): their
+     * calendar for the week containing that date (default: today, Clock).
+     * StaffWeekModel::forStaff() has the shape. 400 for a date that isn't one.
+     */
+    public function week(Request $request, Response $response)
+    {
+        if (!$this->guardJson($response, 'role', 'academic_staff')) {
+            return;
+        }
+        $date = (string) ($request->getQueryParams()['date'] ?? Clock::today());
+        $d = \DateTimeImmutable::createFromFormat('!Y-m-d', $date);
+        if ($d === false || $d->format('Y-m-d') !== $date) {
+            $response->json(['success' => false, 'message' => 'Send a date as YYYY-MM-DD.'], 400);
+            return;
+        }
+        $response->json(['success' => true] + (new StaffWeekModel())->forStaff($_SESSION['staff_code'], $date));
     }
 
     // ---- Schedule requests (JSON, js/instructor/timetable.js) --------------

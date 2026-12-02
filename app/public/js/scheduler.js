@@ -83,9 +83,11 @@
     // by the `state` of every answer, so it always matches the board.
     let STATE = DATA.state;
     // The feature files loaded after this one (duty_requests.js,
-    // whos_free.js) hook in here: render() calls hooks.requests and (on the
-    // Who's free tab) hooks.availability; Escape tries hooks.escape first.
-    const hooks = { requests: [], availability: [], escape: [] };
+    // whos_free.js, session_requests.js) hook in here: render() calls
+    // hooks.requests and (on the Who's free tab) hooks.availability; Escape
+    // tries hooks.escape first; Fill on an extra session calls hooks.fill
+    // (session_requests.js: a suggestion to confirm, Phase C2).
+    const hooks = { requests: [], availability: [], escape: [], fill: [] };
     let view = 'duties';
     let weekIndex = 0;                              // which of DATA.weeks the board shows
 
@@ -172,7 +174,11 @@
             const duty = duties.find(d => d.id === r.duty_id) || gone[r.duty_id];
             if (duty) removed.push({ duty, code: r.code, note: r.note, how: r.how || 'removed' });
         });
-        if (data.cancelled) duties = duties.filter(d => !data.cancelled.includes(d.id));
+        if (data.cancelled) {
+            duties = duties.filter(d => !data.cancelled.includes(d.id));
+            // A cancelled extra session no longer makes its requester busy (Who's free).
+            DATA.extraSessions = (DATA.extraSessions || []).filter(x => !data.cancelled.includes(x.duty_id));
+        }
         return (data.results || [])
             .map(r => ({ duty: duties.find(d => d.id === r.duty_id), result: r }))
             .filter(x => x.duty);
@@ -302,17 +308,17 @@
     /**
      * The board: the shown week's duties from today on, one table row each,
      * in date and time order. Earlier days are not shown (they are in
-     * History); other weeks are a click on the week picker away.
+     * History); other weeks are a click on the week picker away. An approved
+     * extra session's weeks are duties too (Phase C2), so they are here.
      */
     function renderWeek() {
         const w = shownWeek();
-        const list = duties
+        const rows = duties
             .filter(d => !isPast(d) && d.date >= w.from && d.date <= w.to)
-            .sort((a, b) => a.date.localeCompare(b.date) ||
-                (SLOT_HOURS[a.slots[0]] || 0) - (SLOT_HOURS[b.slots[0]] || 0));
+            .sort((a, b) => a.date.localeCompare(b.date) || (SLOT_HOURS[a.slots[0]] || 0) - (SLOT_HOURS[b.slots[0]] || 0));
 
-        el('dutyGrid').innerHTML = list.map(dutyRow).join('');
-        el('dutyEmpty').hidden = list.length > 0;
+        el('dutyGrid').innerHTML = rows.map(dutyRow).join('');
+        el('dutyEmpty').hidden = rows.length > 0;
     }
 
     /**
@@ -333,7 +339,9 @@
             // Plain chip; the problem is spelled out on its own line below.
             return codeBadge(code, 'staff', { title: (s ? s.name : code) + named + (why ? ' — ' + why : '') });
         }).join('');
-        const where = [d.room, d.weeks > 1 ? 'date ' + d.week_no + ' of ' + d.weeks : ''].filter(Boolean).join(' · ');
+        // An extra session (approved schedule request) counts teaching weeks.
+        const extra = !!d.session_request;
+        const where = [d.room, d.weeks > 1 ? (extra ? 'week ' : 'date ') + d.week_no + ' of ' + d.weeks : ''].filter(Boolean).join(' · ');
 
         // The board shows no past duties; this stays as a safety net.
         const past = isPast(d);
@@ -367,13 +375,14 @@
                 <td>${codeBadge(d.course, 'course', { title: d.course_name })}</td>
                 <td>
                     <strong>${esc(d.duty)}</strong>
+                    ${extra ? '<span class="sched-req-cat" title="An approved schedule request: the requester teaches it">Extra session</span>' : ''}
                     ${d.course_name ? `<div class="duty-cell-sub">${esc(d.course_name)}</div>` : ''}
                     ${where ? `<div class="duty-cell-sub">${esc(where)}</div>` : ''}
                 </td>
                 <td>${codeBadge(d.requester, 'lecturer', { title: d.requester_name || d.requester })}</td>
                 <td>
                     <div class="wm-instructors-list">
-                        ${chips || '<span class="wm-none">Nobody yet</span>'}
+                        ${chips || `<span class="wm-none">${extra && !d.headcount ? 'Taught by ' + esc(d.requester) : 'Nobody yet'}</span>`}
                         ${past ? '' : `<button type="button" class="wm-add-chip" data-swap="${esc(d.id)}" title="Add or remove staff by hand" aria-label="Add or remove staff"><i class="fa-solid fa-plus"></i></button>`}
                     </div>
                     ${issues}
@@ -570,8 +579,9 @@
             ${later.length > 1 ? `
                 <div class="sched-cancel-scope" role="radiogroup" aria-label="Which weeks">
                     <label><input type="radio" name="cancelScope" value="one" checked> Only this week (${esc(prettyDate(d.date))})</label>
-                    <label><input type="radio" name="cancelScope" value="series"> This and the remaining ${later.length - 1} week${later.length === 2 ? '' : 's'} (until ${esc(prettyDate(later[later.length - 1].date))})</label>
-                </div>` : ''}`;
+                    <label><input type="radio" name="cancelScope" value="series"> This and the remaining ${later.length - 1} ${d.session_request ? 'session' : 'week'}${later.length === 2 ? '' : 's'} (until ${esc(prettyDate(later[later.length - 1].date))})</label>
+                </div>` : ''}
+            ${d.session_request ? '<p class="sched-cancel-note">An extra session: once no session of it is left, the request is closed.</p>' : ''}`;
         openModal('cancelDutyModal');
     }
 
@@ -584,7 +594,8 @@
             closeModal('cancelDutyModal');
             cancelling = null;
             const n = (data.cancelled || []).length;
-            ttToast.success(n > 1 ? n + ' duties cancelled.' : 'Duty cancelled.');
+            ttToast.success((n > 1 ? n + ' duties cancelled.' : 'Duty cancelled.')
+                + (data.closed ? ' No session of the request is left, so it is closed.' : ''));
         });
     }
 
@@ -686,10 +697,16 @@
         act('allocate-week', 'POST', '/workload/duties/allocate-week', { week: w.from }, (data, results) => {
             const swaps = data.swaps || [];
             const filled = results.filter(x => x.result.picked.length);
+            // Extra sessions are never filled here: the Coordinator confirms who takes them.
+            const left = data.sessions
+                ? `<p class="alloc-line"><i class="fa-solid fa-chalkboard-user"></i> ${esc(data.sessions)} extra session${data.sessions === 1 ? ' still needs' : 's still need'} staff: use Fill on ${data.sessions === 1 ? 'it' : 'each'} to confirm who takes it.</p>`
+                : '';
             if (!filled.length && !swaps.length) {
                 showAllocationResult('Nothing to allocate', results);
                 if (!results.length) {
-                    el('allocModalBody').innerHTML = '<p class="dir-empty">Every duty from today on is already fully staffed.</p>';
+                    el('allocModalBody').innerHTML = left || '<p class="dir-empty">Every duty from today on is already fully staffed.</p>';
+                } else if (left) {
+                    el('allocModalBody').insertAdjacentHTML('afterbegin', left);
                 }
                 return;
             }
@@ -700,6 +717,7 @@
             const title = parts.join(', ');
             showAllocationResult(title.charAt(0).toUpperCase() + title.slice(1), results);
 
+            if (left) el('allocModalBody').insertAdjacentHTML('afterbegin', left);
             if (swaps.length) {
                 el('allocModalBody').insertAdjacentHTML('afterbegin', `
                     <div class="alloc-result is-ok">
@@ -720,6 +738,8 @@
         const fill = e.target.closest('[data-fill]');
         if (fill) {
             const id = fill.dataset.fill;
+            const fd = duties.find(x => x.id === id);
+            if (fd && fd.session_request && hooks.fill.length) { hooks.fill[0](id); return; }
             act('fill|' + id, 'POST', dutyUrl(id, '/fill'), null, (data, results) => {
                 const d = duties.find(x => x.id === id);
                 showAllocationResult('Filled ' + (d ? d.course : ''), results);
@@ -818,6 +838,7 @@
         DAY_KEYS,
         SLOTS,
         WEEKDAYS,
+        act,
         applyServer,
         closeModal,
         confirmThen,

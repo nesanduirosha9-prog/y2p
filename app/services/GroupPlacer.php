@@ -6,6 +6,7 @@ use app\core\Clock;
 use app\core\Database;
 use app\models\AcademicCalendar;
 use app\models\DutyModel;
+use app\models\ScheduleRequestModel;
 use PDO;
 
 // GroupPlacer: where the groups of a staff request can sit in ONE week, and
@@ -29,7 +30,8 @@ use PDO;
 //    Mode 'extra' never uses the clicked session's own time.
 // 2. CAPACITY of a time = min(free rooms of the allowed type with seats >=
 //    group size, floor(free staff / per)). Free room: no other course's
-//    session in it then, no duty in it that date. Free staff: DutyAllocator
+//    session in it then, no duty in it that date, no approved schedule
+//    request's session in it then (Phase C). Free staff: DutyAllocator
 //    (free every hour, not on leave, active, not paused, not booked).
 // 3. FEWEST TIMES FIRST: k = 1, 2, 3 non-overlapping times whose capacities
 //    add up to G. Stop at the first k that works.
@@ -56,6 +58,7 @@ class GroupPlacer
     private array $sessions;    // this semester's timetable rows
     private array $rooms = [];  // code => ['type' => 'lab', 'capacity' => 30]
     private array $duties;      // DutyModel::between() for the week
+    private array $extra;       // ScheduleRequestModel::approvedBetween() for the week
     private DutyAllocator $alloc;
     private array $freeCache = [];
 
@@ -85,7 +88,7 @@ class GroupPlacer
         $pdo  = Database::getConnection();
         $stmt = $pdo->prepare(
             "SELECT course_code, room_code, day_of_week, start_hour, duration_hours, department, semester, year_of_study
-             FROM timetable_sessions WHERE semester = :sem"
+             FROM course_sessions WHERE semester = :sem"
         );
         $stmt->execute(['sem' => $course['semester']]);
         $this->sessions = $stmt->fetchAll(PDO::FETCH_ASSOC);
@@ -93,6 +96,7 @@ class GroupPlacer
             $this->rooms[$r['code']] = ['type' => $r['type'], 'capacity' => (int) $r['capacity']];
         }
         $this->duties = (new DutyModel())->between($monday, $friday);
+        $this->extra  = (new ScheduleRequestModel())->approvedBetween($monday, $friday, $term);
         $this->alloc  = DutyAllocator::load($monday, $friday);
     }
 
@@ -140,7 +144,11 @@ class GroupPlacer
         return $a < $b + $lb && $b < $a + $la;
     }
 
-    /** Does the cohort have ANOTHER course's session overlapping this period? */
+    /**
+     * Does the cohort have ANOTHER course's session overlapping this period?
+     * The sessions come from course_sessions (migration 066): a class an IS
+     * course shares with an SCS twin also keeps the twin's year busy.
+     */
     public function cohortBusy(string $day, int $start, int $len): bool
     {
         foreach ($this->sessions as $s) {
@@ -154,7 +162,7 @@ class GroupPlacer
         return false;
     }
 
-    /** Is $room free that date and period (no other course's session, no duty in it)? */
+    /** Is $room free that date and period (no other course's session, no duty, no approved extra session in it)? */
     public function roomFree(string $room, string $date, string $day, int $start, int $len): bool
     {
         foreach ($this->sessions as $s) {
@@ -166,6 +174,12 @@ class GroupPlacer
         foreach ($this->duties as $d) {
             if ($d['room'] === $room && $d['date'] === $date
                 && self::overlap($d['start_hour'], $d['duration_hours'], $start, $len)) {
+                return false;
+            }
+        }
+        foreach ($this->extra as $e) {
+            if ($e['room'] === $room && $e['date'] === $date
+                && self::overlap($e['start_hour'], $e['end_hour'] - $e['start_hour'], $start, $len)) {
                 return false;
             }
         }

@@ -14,6 +14,7 @@ use app\models\AcademicCalendar;
 use app\models\CourseWorkloadModel;
 use app\models\DutyModel;
 use app\models\RoomModel;
+use app\models\ScheduleRequestModel;
 use app\models\TermModel;
 use app\services\DutyAllocator;
 use app\services\DutyBoardState;
@@ -113,6 +114,11 @@ class DutyBoardController extends Controller
         }
         $this->lock($response);
         $duty = $this->openDuty($response, $params['id'] ?? '');
+        if ($duty['session_request'] !== null) {
+            // An extra session: suggested, then confirmed (ScheduleDecisionsController).
+            $response->json(['success' => false, 'message' => 'An extra session is filled from its suggestion: open Fill on the board.'], 409);
+            return;
+        }
 
         $alloc  = DutyAllocator::load($duty['date'], $duty['date']);
         $result = $alloc->evaluate($alloc->duty($duty['id']));
@@ -144,6 +150,8 @@ class DutyBoardController extends Controller
      *   2. Then every duty with places left is filled, one after another in
      *      date and time order. One at a time on purpose: each pick counts
      *      towards the next duty's "fewest duties this week".
+     *      Extra sessions (approved schedule requests, C2) are left out: the
+     *      Coordinator confirms who takes them (`sessions`: how many were).
      */
     public function allocateWeek(Request $request, Response $response)
     {
@@ -183,6 +191,7 @@ class DutyBoardController extends Controller
         $removed = [];
         $swaps   = [];
         $results = [];
+        $sessions = 0;
 
         $pdo = Database::getConnection();
         $pdo->beginTransaction();
@@ -208,6 +217,10 @@ class DutyBoardController extends Controller
                 if (count($duty['assigned']) >= $duty['headcount']) {
                     continue;
                 }
+                if ($duty['session_request'] !== null) {
+                    $sessions++;
+                    continue;
+                }
                 $result = $alloc->evaluate($duty);
                 $this->addPicks($pdo, $alloc, $id, $result['picked'], 'auto', '');
                 $results[] = ['duty_id' => $id] + $result;
@@ -222,9 +235,10 @@ class DutyBoardController extends Controller
         }
 
         $this->respond($response, $ids, [
-            'results' => $results,
-            'removed' => $removed,
-            'swaps'   => $swaps,
+            'results'  => $results,
+            'removed'  => $removed,
+            'swaps'    => $swaps,
+            'sessions' => $sessions,
         ]);
     }
 
@@ -526,6 +540,9 @@ class DutyBoardController extends Controller
      * Each cancelled duty: a 'cancelled' History row for everyone on it,
      * then the duty is deleted (DutyModel::cancel()). The people on it and
      * the lecturer who asked for it are told.
+     * An extra session's weeks (C2): its requester is told once, and when no
+     * week is left from today on, the schedule request is over: 'cancelled'
+     * (ScheduleRequestModel::closeIfOver(); `closed` names it).
      */
     public function cancel(Request $request, Response $response, array $params = [])
     {
@@ -556,6 +573,7 @@ class DutyBoardController extends Controller
 
         $cancelled = [];
         $removed   = [];
+        $closed    = null;
         $pdo = Database::getConnection();
         $pdo->beginTransaction();
         try {
@@ -565,8 +583,18 @@ class DutyBoardController extends Controller
                     $removed[] = ['duty_id' => $id, 'code' => $code, 'note' => 'duty cancelled', 'how' => 'cancelled'];
                 }
                 $cancelled[] = $d;
-                WorkloadNotifier::queue($d['requester'], 'Duty cancelled',
-                    WorkloadNotifier::dutyLine($d) . ' — cancelled by the Workload Coordinator', 'warning');
+                if ($d['session_request'] === null) {
+                    WorkloadNotifier::queue($d['requester'], 'Duty cancelled',
+                        WorkloadNotifier::dutyLine($d) . ' — cancelled by the Workload Coordinator', 'warning');
+                }
+            }
+            if ($duty['session_request'] !== null) {
+                $over = (new ScheduleRequestModel())->closeIfOver($pdo, $duty['session_request']);
+                $closed = $over ? $duty['session_request'] : null;
+                $dates = implode(', ', array_map(fn($d) => (new \DateTimeImmutable($d['date']))->format('D j M'), $cancelled));
+                WorkloadNotifier::queue($duty['requester'], 'Extra session cancelled',
+                    $duty['course'] . ' ' . strtolower($duty['duty']) . ' on ' . $dates . ' — cancelled by the Workload Coordinator'
+                    . ($over ? '. No week of it is left, so the request is closed.' : ''), 'warning');
             }
             $pdo->commit();
             WorkloadNotifier::flush();
@@ -585,6 +613,7 @@ class DutyBoardController extends Controller
             'cancelled' => array_column($cancelled, 'id'),
             'snapshots' => $cancelled,
             'removed'   => $removed,
+            'closed'    => $closed,
         ]);
     }
 

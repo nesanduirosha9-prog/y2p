@@ -15,6 +15,7 @@ use app\models\WorkloadRules;
 use app\models\DutyModel;
 use app\models\DutyRequestModel;
 use app\models\RoomModel;
+use app\models\ScheduleRequestModel;
 use app\models\TermModel;
 use app\services\DutyBoardState;
 
@@ -243,6 +244,10 @@ class WorkloadController extends Controller
             // Add duty: the last date it may take (the term's last working day).
             'termEnd'      => $term['term_end'],
             'requests'     => $requests,
+            // Schedule requests (extra weekly sessions from the staff
+            // Timetable tab) waiting for a decision: the "Session requests"
+            // list (js/session_requests.js, Phase C).
+            'sessionRequests' => (new ScheduleRequestModel())->pending($term),
             // What the board draws from the allocation rules: each duty's
             // problems and usable covers, each request's "Can we fill it?"
             // (DutyBoardState, worked out with DutyAllocator). Every action's
@@ -262,6 +267,9 @@ class WorkloadController extends Controller
                             'start_hour' => $c['start_hour'], 'end_hour' => $c['end_hour']],
                 array_filter($covers, fn($c) => $c['date'] >= $week['from'] && $c['date'] <= $until)
             )),
+            // Approved extra sessions from this Monday on: Who's free shows the
+            // requester busy then (ScheduleRequestModel::approvedBetween()).
+            'extraSessions' => (new ScheduleRequestModel())->approvedBetween($week['from'], $until, $term),
             'slots'        => DutyModel::SLOTS,
             'slotHours'    => DutyModel::SLOT_HOURS,
             'weekdays'     => DutyModel::WEEKDAYS,

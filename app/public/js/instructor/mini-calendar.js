@@ -15,8 +15,16 @@ document.addEventListener('DOMContentLoaded', () => {
     // Same day-offset mapping used in timetable.js — kept local so this file has no dependency
     const dayOffset = { mon: 0, tue: 1, wed: 2, thu: 3, fri: 4 };
 
-    let mcViewDate = new Date();
-    let selectedDate = new Date();
+    // "Today" is the app's (Clock: DEMO_TODAY / APP_TODAY), sent with the
+    // week (#weekData, Phase D), so the calendar agrees with the server.
+    let today = new Date();
+    try {
+        const w = JSON.parse((document.getElementById('weekData') || {}).textContent || 'null');
+        if (w && w.today) today = new Date(w.today + 'T00:00:00');
+    } catch (err) { /* keep the browser's date */ }
+
+    let mcViewDate = new Date(today);
+    let selectedDate = new Date(today);
 
     calendarWrap.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -68,7 +76,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const dow = cellDate.getDay();
             if (dow === 0 || dow === 6) cell.classList.add('mc-weekend');
 
-            if (isSameDate(cellDate, new Date())) cell.classList.add('mc-today');
+            if (isSameDate(cellDate, today)) cell.classList.add('mc-today');
             if (isSameDate(cellDate, selectedDate)) cell.classList.add('mc-selected');
 
             cell.addEventListener('click', (e) => {

@@ -54,6 +54,13 @@
         border-radius: 4px;
         font-size: 1rem;
     }
+    #slotRequestPanel .req-instructors label {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-weight: normal;
+        margin: 2px 0;
+    }
     #slotRequestPanel .form-hint {
         color: #666;
         margin-top: 4px;
@@ -163,6 +170,11 @@
             <label for="reqWeeks">Number of weeks</label>
             <input type="number" id="reqWeeks" min="1" required>
             <small class="form-hint" id="weeksHint"></small>
+        </div>
+        <div class="form-group" id="reqInstructorsGroup">
+            <label>Instructors (optional)</label>
+            <div id="reqInstructors" class="req-instructors"></div>
+            <small class="form-hint">The course's instructors this term. Ticked ones are put on every week of it once it is approved.</small>
         </div>
         <div class="form-group">
             <label for="reqDescription">Description</label>

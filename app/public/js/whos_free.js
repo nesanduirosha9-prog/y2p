@@ -42,17 +42,20 @@
         // Sessions they cover that day for a colleague on leave (Phase 9):
         // busy then, as in their own sessions.
         const covers = (DATA.covers || []).filter(c => c.to === s.code && c.date === iso);
+        // Their approved extra sessions that day (schedule requests, Phase C).
+        const extras = (DATA.extraSessions || []).filter(x => x.code === s.code && x.date === iso);
 
         let count = 0;
         const cells = SLOTS.map(slot => {
             const booked = DS.duties().some(d => d.date === iso && d.assigned.includes(s.code) && d.slots.includes(slot));
             const hour = DATA.slotHours[slot];
             const cover = covers.find(c => hour >= c.start_hour && hour < c.end_hour);
-            const isFree = !blocked && !booked && !cover && free.includes(slot);
+            const extra = extras.find(x => hour >= x.start_hour && hour < x.end_hour);
+            const isFree = !blocked && !booked && !cover && !extra && free.includes(slot);
             if (isFree) count++;
             const cls = booked ? 'is-booked' : isFree ? 'is-free' : 'is-busy';
             const t = booked ? 'On duty' : isFree ? 'Free'
-                : (blocked ? reason : cover ? `Covering ${cover.from}'s session` : '') || 'Unavailable';
+                : (blocked ? reason : cover ? `Covering ${cover.from}'s session` : extra ? `Extra ${extra.course} ${extra.type}` : '') || 'Unavailable';
             return `<td class="avail-cell ${cls}" title="${esc(slot + ' · ' + t)}"></td>`;
         }).join('');
 
