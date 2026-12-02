@@ -62,7 +62,7 @@
             const category = (DATA.categories || {})[r.category] || '';
             // The course already has instructors for this session: this asks
             // for MORE people for a duty that already exists.
-            const extra = r.on_course > 0;
+            const extra = r.on_course > 0 && r.kind !== 'extra';   // an extra session is a new sitting, not an existing duty
 
             return `
                 <tr data-request="${esc(r.id)}">
@@ -74,8 +74,10 @@
                     <td>
                         ${codeBadge(r.course, 'course', { title: r.course_name })}
                         ${category ? `<span class="sched-req-cat">${esc(category)}</span>` : ''}
+                        ${r.kind === 'extra' ? '<span class="sched-req-cat" title="An extra sitting this week, outside the timetable">Extra session</span>' : ''}
                         <p class="page-head-sub" style="margin:2px 0 0;">${esc(r.duty)}${r.room ? ` · <span style="white-space:nowrap;">${esc(r.room)}</span>` : ''}</p>
                         ${extra ? `<p class="sched-req-extra" title="The Coordinator has already put ${r.on_course} instructor(s) on ${esc(r.course)}">More people for an existing duty</p>` : ''}
+                        ${r.group_id ? `<p class="sched-req-extra" title="Approving or rejecting one group does the same to all ${r.group_count}">Group ${r.group_no} of ${r.group_count}${r.group_size ? ' · ' + r.group_size + ' students' : ''}</p>` : ''}
                         ${r.note ? `<p class="sched-req-note">${esc(r.note)}</p>` : ''}
                     </td>
                     <td>
@@ -170,7 +172,7 @@
         sendJson('POST', '/workload/requests/' + encodeURIComponent(r.id) + '/reject', { note: el('rejectNote').value.trim() })
             .then(data => {
                 if (data.state) DS.setState(data.state);
-                requests = requests.filter(x => x.id !== r.id);
+                requests = requests.filter(x => x.id !== r.id && !(r.group_id && x.group_id === r.group_id));   // a group is rejected as one
                 selected.delete(r.id);
                 closeModal('rejectModal');
                 rejecting = null;

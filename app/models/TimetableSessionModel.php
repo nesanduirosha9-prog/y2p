@@ -52,6 +52,45 @@ class TimetableSessionModel
         return $out;
     }
 
+    /**
+     * The sessions of every course $staffCode LECTURES (course_staff role
+     * 'lecturer') in semester $semester, for their own timetable. Same shape
+     * as forStaffManager(). The courses they instruct come from
+     * CourseWorkloadModel::sessionsForInstructor() (TimetableController
+     * merges the two).
+     */
+    public function forLecturer(string $staffCode, int $semester): array
+    {
+        $stmt = Database::getConnection()->prepare(
+            "SELECT DISTINCT ts.course_code, c.title, ts.day_of_week, ts.start_hour, ts.duration_hours, ts.session_type
+             FROM timetable_sessions ts
+             JOIN courses c ON c.code = ts.course_code
+             JOIN course_staff cs ON cs.course_code = ts.course_code
+                                 AND cs.staff_code = :staff AND cs.assignment_role = 'lecturer'
+             WHERE ts.semester = :sem
+             ORDER BY FIELD(ts.day_of_week, 'mon', 'tue', 'wed', 'thu', 'fri'), ts.start_hour"
+        );
+        $stmt->execute(['staff' => $staffCode, 'sem' => $semester]);
+        $out = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $out[] = [
+                'course_code'    => $row['course_code'],
+                'course_name'    => $row['title'],
+                'day_of_week'    => $row['day_of_week'],
+                'start_hour'     => (int) $row['start_hour'],
+                'duration_hours' => (int) $row['duration_hours'],
+                'session_type'   => $row['session_type'],
+            ];
+        }
+        return $out;
+    }
+
+    /**
+     * Sessions whose managed_by_code is $staffCode: the Timetable Officer who
+     * scheduled them (migration 005), NOT who teaches them. The staff
+     * timetable used this until 2026-12-02; it now shows forLecturer() plus
+     * the courses the person instructs.
+     */
     public function forStaffManager(string $staffCode): array
     {
         $pdo = Database::getConnection();

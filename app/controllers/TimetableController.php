@@ -39,7 +39,7 @@ class TimetableController extends Controller
         'academic_staff' => [
             'view'      => 'instructor/timetable',
             'title'     => 'My Timetable',
-            'css_file'  => ['/css/timetable.css', '/css/instructor/timetable.css'],
+            'css_file'  => ['/css/timetable.css', '/css/instructor/timetable.css', '/css/instructor/staff_request.css'],
             'pageTitle' => 'My Timetable',
         ],
     ];
@@ -115,7 +115,24 @@ class TimetableController extends Controller
 
     $requests = []; // officers have none — only academic staff send schedule requests
     if ($role === 'academic_staff') {
-        $sessions = $sessionModel->forStaffManager($_SESSION['staff_code']);
+        // The person's own teaching (decided 2026-12-02): every session of
+        // the courses they lecture, plus the sessions they attend as an
+        // instructor this term (their course's type: labs, tutorials, …).
+        // Not managed_by_code, which is the Timetable Officer who scheduled it.
+        $me   = $_SESSION['staff_code'];
+        $term = \app\models\TermModel::current();
+        $sessions = $sessionModel->forLecturer($me, \app\models\CourseWorkloadModel::semesterNumber());
+        if ($term !== null) {
+            $seen = [];
+            foreach ($sessions as $x) {
+                $seen[$x['course_code'] . '|' . $x['day_of_week'] . '|' . $x['start_hour']] = true;
+            }
+            foreach ((new \app\models\CourseWorkloadModel())->sessionsForInstructor($me, $term) as $x) {
+                if (!isset($seen[$x['course_code'] . '|' . $x['day_of_week'] . '|' . $x['start_hour']])) {
+                    $sessions[] = $x;
+                }
+            }
+        }
         $requests = $sessionModel->getRequestsForStaff($_SESSION['staff_code']);
 
         // Merge schedule requests into the standard sessions array

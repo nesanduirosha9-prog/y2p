@@ -19,49 +19,19 @@ document.addEventListener('DOMContentLoaded', () => {
     sessionBlocks.forEach(block => {
         block.addEventListener('click', async function () {
 
-            // If assign mode is on, open the staff panel instead of the normal flow
-            if (assignModeActive) {
-                sessionBlocks.forEach(b => {
-                    b.classList.remove('clicked-in-assign-mode');
-                });
-                block.classList.add('clicked-in-assign-mode');
-                staffSearchSend.disabled = false;
-                // Ask the Workload Coordinator for staff for this session
-                // (the request form is js/duty_request_panel.js, Part 1).
-                openStaffAssignPanel({
-                    courseCode: this.dataset.courseCode,
-                    dayOfWeek: this.dataset.dayOfWeek,
-                    startHour: this.dataset.startHour
-                });
+            // While the Assign Staff bar is choosing a session, the click is
+            // its (js/instructor/staff_request.js), not the schedule-request flow.
+            if (window.AssignStaff && window.AssignStaff.isPicking()) {
+                window.AssignStaff.pick(this);
                 return;
             }
-            staffSearchSend.disabled = true;
 
 
-            const payload = {
-                course_code: this.dataset.courseCode,
-                day_of_week: this.dataset.dayOfWeek,
-                start_hour: this.dataset.startHour
-            };
-
-            try {
-                const response = await fetch('http://localhost:8081/timetable/schedule', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-                    body: JSON.stringify(payload)
-                });
-
-                if (response.ok) {
-                    course_code_clicked = block.dataset.courseCode;
-                    const data = await response.json();
-                    if (data.status === 'success') {
-                        renderAvailableOptions(data.available);
-                    }
-
-                }
-            } catch (error) {
-                console.error('Error fetching details:', error);
-            }
+            // Outside the Assign Staff bar a click does nothing for now. It used
+            // to POST /timetable/schedule and draw "SEM"/"WK n" slots, but that
+            // endpoint answers with hardcoded sample slots, not real free time.
+            // renderAvailableOptions() below stays for the schedule-request
+            // work, once /timetable/schedule returns real availability.
         });
     });
     //-------------------------------------------------------
@@ -123,7 +93,7 @@ document.addEventListener('DOMContentLoaded', () => {
         };
 
         try {
-            const response = await fetch('http://localhost:8081/timetable/updateScheduleRequest', {
+            const response = await fetch('/timetable/updateScheduleRequest', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
                 body: JSON.stringify(payload)
@@ -159,7 +129,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const payload = { request_id: detailRequestId.value };
 
         try {
-            const response = await fetch('http://localhost:8081/timetable/deleteScheduleRequest', {
+            const response = await fetch('/timetable/deleteScheduleRequest', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
                 body: JSON.stringify(payload)
@@ -234,7 +204,7 @@ document.addEventListener('DOMContentLoaded', () => {
         };
 
         try {
-            const response = await fetch('http://localhost:8081/timetable/scheduleRequest', {
+            const response = await fetch('/timetable/scheduleRequest', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
                 body: JSON.stringify(payload)
@@ -414,245 +384,4 @@ document.addEventListener('DOMContentLoaded', () => {
             console.error('Failed to parse requested slots data:', err);
         }
     }
-    //--------------------------------------------------
-    const staffFabContainer = document.getElementById('staffFabContainer');
-
-    // How far (px) to translate the container so its center lands on .dash-body's center
-    function getDesktopCenterOffset() {
-        const dashBody = document.querySelector('.dash-body');
-        if (!dashBody) return 0;
-
-        const dashRect = dashBody.getBoundingClientRect();
-        const containerRect = staffFabContainer.getBoundingClientRect();
-
-        const dashCenterX = dashRect.left + (dashRect.width / 2);
-        const containerCenterX = containerRect.left + (containerRect.width / 2);
-
-        return dashCenterX - containerCenterX;
-    }
-
-    function isDesktop() {
-        return window.innerWidth > 768;
-    }
-
-    //assign staff dummy------------------------
-    // --- STAFF ASSIGN MODE ---
-    const staffFab = document.getElementById('staffFab');
-
-    const staffSearchBar = document.getElementById('staffSearchBar');
-    const staffSearchCancel = document.getElementById('staffSearchCancel');
-    const staffSearchSend = document.getElementById('staffSearchSend');
-    const staffSearchInput = document.getElementById('staffSearchInput');
-
-    const staffPanel = document.getElementById('staffAssignPanel');
-    const closeStaffPanelBtn = document.getElementById('closeStaffPanelBtn');
-
-    let assignModeActive = false;
-    let currentAssignSession = null; // dataset of the clicked session block
-
-
-
-    // staffFab.addEventListener('click', () => {
-    //     assignModeActive = !assignModeActive;
-    //     staffFab.classList.toggle('active', assignModeActive);
-
-    //     // Visually mark session blocks as clickable targets while assign mode is on
-    //     document.querySelectorAll('.tt-block[data-course-code]').forEach(el => {
-    //         el.classList.toggle('assign-mode-active', assignModeActive);
-    //     });
-    // });
-
-    function collapseSearchBar() {
-        assignModeActive = false;
-
-        staffSearchBar.classList.remove('open');
-        // staffFabContainer.style.transform = 'translateX(0)';
-
-        setTimeout(() => {
-            staffSearchBar.classList.add('collapsed');
-            staffFab.classList.remove('hidden');
-        }, 280); // match CSS transition duration
-
-        document.querySelectorAll('.tt-block.assign-mode-active').forEach(el => {
-            el.classList.remove('assign-mode-active');
-        });
-    }
-    staffFab.addEventListener('click', () => {
-        enterAssignMode();
-    });
-
-    // Collapse: search bar -> FAB, exit assign mode
-    staffSearchSend.addEventListener('click', () => {
-        renderStaffSuggestedSlots(dummyStaffSlotGroups);
-        exitAssignMode();
-    });
-    staffSearchCancel.addEventListener('click', () => {
-        exitAssignMode();
-    });
-
-    closeStaffPanelBtn.addEventListener('click', () => {
-        staffPanel.classList.remove('open');
-    });
-    function enterAssignMode() {
-        assignModeActive = true;
-
-        staffFab.classList.add('hidden');
-        staffSearchBar.classList.remove('collapsed');
-
-
-        // Measure AFTER the bar is unhidden (container width is now the bar's width),
-        // so the offset centers the actual expanded bar, not the collapsed button.
-        // if (isDesktop()) {
-        //     const offset = getDesktopCenterOffset();
-        //     staffFabContainer.style.transform = `translateX(${offset}px)`;
-        // }
-
-        // small timeout lets 'collapsed' (display:none) clear before the opacity/scale transition runs
-        requestAnimationFrame(() => staffSearchBar.classList.add('open'));
-
-        staffSearchInput.value = '';
-        staffSearchInput.placeholder = 'Click a session to assign staff...';
-        staffSearchSend.disabled = true;
-
-        document.querySelectorAll('.tt-block[data-course-code]').forEach(el => {
-            el.classList.add('assign-mode-active');
-        });
-    }
-
-    function exitAssignMode() {
-        collapseSearchBar();
-        currentAssignSession = null;
-        sessionBlocks.forEach(block => {
-            block.classList.remove('clicked-in-assign-mode');
-            block.classList.remove('assign-mode-active');
-        });
-    }
-
-
-
-
-    // The panel's content, sending and "your requests" belong to the Part 1
-    // script js/duty_request_panel.js (it talks to /workload/requests…).
-    function openStaffAssignPanel(sessionData) {
-        currentAssignSession = sessionData;
-        if (window.DutyRequestPanel) {
-            window.DutyRequestPanel.open(sessionData);
-        }
-    }
-
-    // Dummy connected staff-slot suggestions
-    const dummyStaffSlotGroups = [
-        [
-            { day_of_week: 'tue', start_hour: 10, duration_hours: 1 },
-            { day_of_week: 'tue', start_hour: 15, duration_hours: 1 }
-        ],
-        [
-            { day_of_week: 'wed', start_hour: 8, duration_hours: 1 },
-            { day_of_week: 'thu', start_hour: 14, duration_hours: 1 }
-        ]
-    ];
-    let state_of_staff_assign_click = false;
-
-    function renderStaffSuggestedSlots(groups) {
-        // Clear any previously rendered suggestions and their paths
-        document.querySelectorAll('.staff-suggested-slot').forEach(el => el.remove());
-        document.querySelectorAll('.staff-suggested-path').forEach(el => el.remove());
-
-        groups.forEach((group, index) => {
-            const color = groupColors[index % groupColors.length];
-            const groupId = `staffgrp-${index}`;
-            const domElements = [];
-
-            group.forEach(slot => {
-                const col = daysMap[slot.day_of_week];
-                const row = parseInt(slot.start_hour) - 8 + 2;
-                const duration = parseInt(slot.duration_hours);
-
-                const div = document.createElement('div');
-                div.className = 'tt-block staff-suggested-slot';
-                div.dataset.groupId = groupId;
-                div.style.gridColumn = col;
-                div.style.gridRow = `${row} / span ${duration}`;
-                div.style.borderColor = color;
-                div.style.color = color;
-                div.innerHTML = `<span>Slot</span>`;
-
-                div.addEventListener('click', () => {
-                    state_of_staff_assign_click = true;
-                    handleStaffSuggestedSlotClick(groupId);
-                });
-
-                grid.appendChild(div);
-                domElements.push(div);
-            });
-
-            // Reuse the exact same line-drawing pattern as renderAvailableOptions,
-            // tagging the path so it can be found and recolored on click
-            setTimeout(() => {
-                if (domElements.length > 1) {
-                    let pathData = '';
-                    domElements.forEach((el, i) => {
-                        const x = el.offsetLeft + (el.offsetWidth / 2);
-                        const y = el.offsetTop + (el.offsetHeight / 2);
-                        pathData += (i === 0 ? `M ${x} ${y} ` : `L ${x} ${y} `);
-                    });
-
-                    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-                    path.setAttribute('d', pathData);
-                    path.setAttribute('stroke', color);
-                    path.setAttribute('stroke-width', '4');
-                    path.setAttribute('stroke-dasharray', '8, 8');
-                    path.setAttribute('fill', 'none');
-                    path.setAttribute('stroke-linecap', 'round');
-                    path.classList.add('staff-suggested-path');
-                    path.dataset.groupId = groupId;
-
-                    svgOverlay.appendChild(path);
-                }
-            }, 50);
-        });
-    }
-    staffSearchInput.oninput = function () {
-        if (staffSearchInput.value !== '') {
-            if (state_of_staff_assign_click) {
-                staffSearchSend.disabled = false;
-            }
-        }
-    }
-
-    // Click behavior branches on assignModeActive
-    function handleStaffSuggestedSlotClick(groupId) {
-        if (assignModeActive) {
-            // Color both connected slots and the connecting path black
-            document.querySelectorAll(`.staff-suggested-slot[data-group-id="${groupId}"]`).forEach(el => {
-                el.classList.add('staff-slot-selected');
-            });
-
-
-            const path = document.querySelector(`.staff-suggested-path[data-group-id="${groupId}"]`);
-            if (path) {
-                path.setAttribute('stroke', '#000');
-            }
-        } else {
-            openStaffSlotInfoPopup();
-        }
-    }
-
-    // --- Info popup (assignModeActive == false) ---
-    const staffSlotInfoModal = document.getElementById('staffSlotInfoModal');
-    const closeStaffSlotInfoModal = document.getElementById('closeStaffSlotInfoModal');
-
-    function openStaffSlotInfoPopup() {
-        staffSlotInfoModal.classList.add('open');
-    }
-
-    closeStaffSlotInfoModal.addEventListener('click', () => {
-        staffSlotInfoModal.classList.remove('open');
-    });
-
-    staffSlotInfoModal.addEventListener('click', (e) => {
-        if (e.target === staffSlotInfoModal) { // click outside the box closes it too
-            staffSlotInfoModal.classList.remove('open');
-        }
-    });
 });

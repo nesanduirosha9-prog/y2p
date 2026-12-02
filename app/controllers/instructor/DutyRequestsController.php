@@ -8,12 +8,14 @@ use app\core\Controller;
 use app\core\Database;
 use app\core\Request;
 use app\core\Response;
+use app\core\Uuid;
 use app\models\AcademicCalendar;
 use app\models\AvailabilityModel;
 use app\models\CourseWorkloadModel;
 use app\models\DutyModel;
 use app\models\DutyRequestModel;
 use app\models\TermModel;
+use app\services\GroupPlacer;
 use app\services\WorkloadNotifier;
 use PDO;
 
@@ -24,6 +26,10 @@ use PDO;
 //
 //   GET    /workload/requests/session?course=CS2201&day=mon&start=8
 //                                   session()  what the panel needs for one session
+//   GET    /workload/requests/plan?course=…&day=…&start=…&date=…&mode=…
+//                                   plan()     the Assign Staff bar's settings popup:
+//                                              defaults, the week, and where the groups
+//                                              can sit (GroupPlacer) with who can staff them
 //   POST   /workload/requests       store()    send a request
 //   DELETE /workload/requests/{id}  destroy()  withdraw your own pending request
 //
@@ -113,6 +119,135 @@ class DutyRequestsController extends Controller
         ]);
     }
 
+
+    /**
+     * GET /workload/requests/plan: everything the Assign Staff bar's settings
+     * popup shows, for one clicked session and one week.
+     *   course, day, start   the clicked session (its key on the timetable)
+     *   date                 any date in the chosen week (default: today)
+     *   mode                 'session' (staff for this session) | 'extra' (an extra sitting)
+     * Optional settings (each defaults as shown in `defaults`):
+     *   category, rooms (halls|labs|both), pstart, len (the period),
+     *   students, groups, auto (1 = Auto from seats), seat (1 | 0.5),
+     *   per (staff per group), staff_n (staff when Groups = 1)
+     * Answers:
+     *   {session, lecturer, on_behalf, week: [{day, date, ok, why}],
+     *    categories, rooms_options, defaults: {…}, settings: {…the values used…},
+     *    groups, size, single: {date, start_hour, duration_hours, room, free, why} | null,
+     *    options: [{slots: [{day, date, start_hour, duration_hours, tier, free, groups}]}],
+     *    why: null | 'why nothing places', staff: {code: {name, duties, course}}}
+     */
+    public function plan(Request $request, Response $response)
+    {
+        if (!$this->guardJson($response, 'role', 'academic_staff')) {
+            return;
+        }
+        $term = $this->currentTerm($response);
+        if ($term === null) {
+            return;
+        }
+        $q = $request->getQueryParams();
+        $s = $this->findSession($response, strtoupper((string) ($q['course'] ?? '')), (string) ($q['day'] ?? ''), (string) ($q['start'] ?? ''));
+        $lecturer = $this->requesterFor($response, $s['course']);
+        $course   = $this->courseInfo($response, $term, $s['course']);
+        $mode     = ($q['mode'] ?? '') === 'extra' ? 'extra' : 'session';
+        $date     = $this->isoDate((string) ($q['date'] ?? '')) ?? Clock::today();
+
+        $placer = new GroupPlacer($term, $course, [
+            'day' => $s['day'], 'start_hour' => $s['start_hour'], 'duration_hours' => $s['duration_hours'], 'room' => $s['room'],
+        ], $date, [$_SESSION['staff_code'], $lecturer['code']]);
+
+        // Defaults, then the settings the popup sent (each clamped).
+        $category = DutyRequestModel::categoryFor($s['session_type']);
+        $students = $course['students'] ?? 0;
+        $roomSeats = $placer->seats($s['room'], 1);
+        $staffN = !$course['target_is_default'] ? $course['target']
+            : ($students > 0 ? max(1, min(20, (int) ceil(min($students, $roomSeats ?: $students) / 15))) : 2);
+        $defaults = [
+            'category' => $category,
+            'title'    => DutyRequestModel::CATEGORIES[$category] . ' — ' . $s['course_name'],
+            'rooms'    => GroupPlacer::DEFAULT_ROOMS[$category],
+            'students' => $students,
+            'start'    => $s['start_hour'],
+            'len'      => $s['duration_hours'],
+            'groups'   => $mode === 'extra' ? 2 : 1,
+            'auto'     => $mode === 'extra',
+            'seat'     => 1,
+            'per'      => 2,
+            'staff_n'  => $staffN,
+        ];
+        $int = fn($k, $min, $max, $d) => ($v = filter_var($q[$k] ?? null, FILTER_VALIDATE_INT)) === false || $v === null ? $d : max($min, min($max, $v));
+        $cat = isset(DutyRequestModel::CATEGORIES[$q['category'] ?? '']) ? $q['category'] : $defaults['category'];
+        $cfg = [
+            'mode'     => $mode,
+            'category' => $cat,
+            'rooms'    => isset(GroupPlacer::ROOMS[$q['rooms'] ?? '']) ? $q['rooms'] : GroupPlacer::DEFAULT_ROOMS[$cat],
+            'start'    => $int('pstart', 8, 16, $defaults['start']),
+            'len'      => $int('len', 1, 4, $defaults['len']),
+            'students' => $int('students', 1, 2000, max(1, $students)),
+            'auto'     => isset($q['auto']) ? $q['auto'] === '1' : $defaults['auto'],
+            'seat'     => ($q['seat'] ?? '') === '0.5' ? 0.5 : 1,
+            'per'      => $int('per', 1, 20, $defaults['per']),
+            'staff_n'  => $int('staff_n', 1, 20, $defaults['staff_n']),
+        ];
+        $cfg['groups'] = $int('groups', $mode === 'extra' ? 2 : 1, GroupPlacer::MAX_GROUPS, $defaults['groups']);
+        if (!$cfg['auto']) {
+            $cfg['seat'] = 1;   // Half seats belongs to Auto from seats (decided 2026-12-01)
+        }
+
+        $single  = null;
+        $options = [];
+        $why     = null;
+        $size    = $cfg['students'];
+        if ($cfg['auto']) {
+            $r = $placer->auto($cfg);
+            $cfg['groups'] = $r['groups'];
+            [$size, $options, $why] = [$r['size'], $r['options'], $r['why']];
+        } elseif ($cfg['groups'] > 1) {
+            $r = $placer->place($cfg['groups'], $cfg);
+            [$size, $options, $why] = [$r['size'], $r['options'], $r['why']];
+        }
+        if ($mode === 'session' && $cfg['groups'] === 1) {
+            $single = $placer->single($cfg['start'], $cfg['len']);
+            $single['free'] = array_column($single['free'], 'code');
+            $why = $single['why'];
+        }
+
+        // Names and loads of everyone listed anywhere, for the popup.
+        $staff = [];
+        $probeSlots = $single ? [[$single['date'], $single['start_hour'], $single['duration_hours']]] : [];
+        foreach ($options as $o) {
+            foreach ($o['slots'] as $sl) {
+                $probeSlots[] = [$sl['date'], $sl['start_hour'], $sl['duration_hours']];
+            }
+        }
+        foreach ($probeSlots as [$d, $h, $l]) {
+            foreach ($placer->freeStaff($d, $h, $l) as $row) {
+                $staff[$row['code']] = ['name' => $row['name'], 'duties' => $row['duties'], 'course' => $row['course']];
+            }
+        }
+
+        $response->json([
+            'success'       => true,
+            'session'       => $s,
+            'lecturer'      => $lecturer,
+            'on_behalf'     => $lecturer['code'] !== $_SESSION['staff_code'],
+            'week'          => $placer->week(),
+            'categories'    => DutyRequestModel::CATEGORIES,
+            'rooms_options' => GroupPlacer::ROOMS,
+            'default_rooms' => GroupPlacer::DEFAULT_ROOMS,
+            'defaults'      => $defaults,
+            'settings'      => $cfg,
+            'groups'        => $cfg['groups'],
+            'size'          => $size,
+            'room_seats'    => $roomSeats,
+            'single'        => $single,
+            'options'       => $options,
+            'why'           => $why,
+            'staff'         => $staff,
+        ]);
+    }
+
     /**
      * POST /workload/requests: send a request for one session.
      *   {course_code, day_of_week, start_hour, category, title, dates: [], headcount, staff: [], note?}
@@ -130,6 +265,10 @@ class DutyRequestsController extends Controller
         $body = $request->getBody();
         $s = $this->findSession($response, strtoupper($this->text($body, 'course_code')), $this->text($body, 'day_of_week'), (string) ($body['start_hour'] ?? ''));
         $lecturer = $this->requesterFor($response, $s['course']);
+        if (isset($body['groups'])) {
+            $this->storeGroups($response, $term, $body, $s, $lecturer);
+            return;
+        }
 
         // Every check first; nothing is saved unless all of them pass.
         $category = $this->text($body, 'category');
@@ -234,6 +373,160 @@ class DutyRequestsController extends Controller
         $response->json(['success' => true, 'request' => $model->find($id)]);
     }
 
+
+    /**
+     * POST /workload/requests with `groups` (the Assign Staff bar): one week,
+     * one or more groups, each saved as its own request with its room, time,
+     * date, staff count and named staff. Several groups share a group_id and
+     * are decided as one.
+     *   {course_code, day_of_week, start_hour,       the clicked session
+     *    kind: 'session' | 'extra', category, title, note?,
+     *    groups: [{day, start_hour, duration_hours, room, size, headcount, staff: [codes]}, …]}
+     * Every group is checked again here (GroupPlacer: time, students free,
+     * room free and big enough, staff free); nothing is saved unless all pass.
+     */
+    private function storeGroups(Response $response, array $term, array $body, array $s, array $lecturer): void
+    {
+        $kind = ($body['kind'] ?? '') === 'extra' ? 'extra' : 'session';
+        $category = $this->text($body, 'category');
+        if (!isset(DutyRequestModel::CATEGORIES[$category])) {
+            $this->bad($response, 'Pick a category: ' . implode(', ', DutyRequestModel::CATEGORIES) . '.');
+        }
+        $title = $this->text($body, 'title');
+        if (mb_strlen($title) < 3 || mb_strlen($title) > 150) {
+            $this->bad($response, 'The title must be 3 to 150 characters.');
+        }
+        $note = $this->text($body, 'note');
+        if (mb_strlen($note) > 255) {
+            $this->bad($response, 'The note must be 255 characters or fewer.');
+        }
+        $groups = $body['groups'];
+        if (!is_array($groups) || $groups === [] || count($groups) > GroupPlacer::MAX_GROUPS || !array_is_list($groups)) {
+            $this->bad($response, 'Send 1 to ' . GroupPlacer::MAX_GROUPS . ' groups.');
+        }
+        if ($kind === 'extra' && count($groups) < 2) {
+            $this->bad($response, 'An extra session has at least 2 groups.');
+        }
+        $date = $this->isoDate((string) ($body['date'] ?? '')) ?? Clock::today();
+
+        $course = $this->courseInfo($response, $term, $s['course']);
+        $placer = new GroupPlacer($term, $course, [
+            'day' => $s['day'], 'start_hour' => $s['start_hour'], 'duration_hours' => $s['duration_hours'], 'room' => $s['room'],
+        ], $date, [$_SESSION['staff_code'], $lecturer['code']]);
+        $active = array_column(array_filter((new CourseWorkloadModel())->roster(), fn($p) => $p['active']), 'code');
+        $single = $kind === 'session' && count($groups) === 1;
+
+        $clean = [];
+        foreach ($groups as $i => $g) {
+            $n = 'Group ' . ($i + 1);
+            $day   = is_array($g) ? (string) ($g['day'] ?? '') : '';
+            $start = filter_var($g['start_hour'] ?? null, FILTER_VALIDATE_INT);
+            $len   = filter_var($g['duration_hours'] ?? null, FILTER_VALIDATE_INT);
+            $room  = strtoupper((string) ($g['room'] ?? ''));
+            $size  = filter_var($g['size'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 2000]]);
+            $head  = filter_var($g['headcount'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 20]]);
+            $named = $g['staff'] ?? [];
+            if (!isset(DutyModel::WEEKDAYS[$day]) || $start === false || $len === false || $size === false) {
+                $this->bad($response, "$n: say the day, start hour, length and size.");
+            }
+            if ($head === false) {
+                $this->bad($response, "$n: staff needed must be a whole number from 1 to 20.");
+            }
+            if (!is_array($named) || array_filter($named, fn($c) => !is_string($c)) !== []) {
+                $this->bad($response, "$n: staff must be a list of staff codes.");
+            }
+            $named = array_map('strtoupper', $named);
+            if (count(array_unique($named)) !== count($named)) {
+                $this->bad($response, "$n: someone is named twice.");
+            }
+            if ($head < count($named)) {
+                $this->bad($response, "$n: staff needed must be at least the " . count($named) . ' named.');
+            }
+            // Groups = 1 for a session: the class stays in its room, over a
+            // period that overlaps the session (seats don't count).
+            if ($single) {
+                $plan = $placer->single($start, $len);
+                if ($plan['why'] !== null || $plan['start_hour'] !== $start || $plan['room'] !== $room) {
+                    $this->bad($response, $plan['why'] ?? 'That period or room changed. Open the settings again.');
+                }
+            } elseif (($p = $placer->groupProblem($day, $start, $len, $room, $size)) !== null) {
+                $this->bad($response, "$n: $p");
+            }
+            $iso = $placer->dateOf($day);
+            foreach ($named as $code) {
+                if (!in_array($code, $active, true)) {
+                    $this->bad($response, "$n: $code isn't an active junior staff member.");
+                }
+                if (($why = $placer->staffProblem($code, $iso, $start, $len)) !== '') {
+                    $this->bad($response, "$n: $code can't take it ($why).");
+                }
+            }
+            $clean[] = ['day' => $day, 'date' => $iso, 'start' => $start, 'len' => $len, 'room' => $room,
+                        'size' => $size, 'head' => $head, 'named' => $named];
+        }
+        // Groups at overlapping times on the same date: different rooms, different people.
+        foreach ($clean as $i => $a) {
+            foreach ($clean as $j => $b) {
+                if ($j <= $i || $a['date'] !== $b['date'] || !($a['start'] < $b['start'] + $b['len'] && $b['start'] < $a['start'] + $a['len'])) {
+                    continue;
+                }
+                if ($a['room'] === $b['room']) {
+                    $this->bad($response, 'Groups ' . ($i + 1) . ' and ' . ($j + 1) . " are in {$a['room']} at the same time.");
+                }
+                if ($both = array_intersect($a['named'], $b['named'])) {
+                    $this->bad($response, implode(', ', $both) . ' is named for two groups at the same time.');
+                }
+            }
+        }
+
+        $me      = $_SESSION['staff_code'];
+        $model   = new DutyRequestModel();
+        $groupId = count($clean) > 1 ? Uuid::v4() : null;
+        $ids     = [];
+        $pdo     = Database::getConnection();
+        $pdo->beginTransaction();
+        try {
+            foreach ($clean as $i => $g) {
+                $ids[] = $model->create($pdo, [
+                    'requester'      => $lecturer['code'],
+                    'sent_by'        => $me,
+                    'course'         => $s['course'],
+                    'category'       => $category,
+                    'kind'           => $kind,
+                    'group_id'       => $groupId,
+                    'group_no'       => $groupId === null ? null : $i + 1,
+                    'group_size'     => $groupId === null ? null : $g['size'],
+                    'title'          => $title,
+                    'room'           => $g['room'],
+                    'start_hour'     => $g['start'],
+                    'duration_hours' => $g['len'],
+                    'headcount'      => $g['head'],
+                    'note'           => $note,
+                ], [$g['date']], $g['named']);
+            }
+            $staffTotal = array_sum(array_column($clean, 'head'));
+            $line = $title . ' · ' . $s['course'] . ' · '
+                . ($groupId === null ? '' : count($clean) . ' groups · ')
+                . (new \DateTimeImmutable($clean[0]['date']))->format('D j M') . ' · ' . $staffTotal . ' people'
+                . ($kind === 'extra' ? ' (extra session)' : '')
+                . ($lecturer['code'] !== $me ? ' (sent by ' . $me . ' for ' . $lecturer['code'] . ')' : '');
+            foreach ($this->coordinators() as $code) {
+                WorkloadNotifier::queue($code, 'New duty request', $line);
+            }
+            if ($lecturer['code'] !== $me) {
+                WorkloadNotifier::queue($lecturer['code'], 'Duty request sent in your name', $line);
+            }
+            $pdo->commit();
+            WorkloadNotifier::flush();
+        } catch (\Throwable $e) {
+            $pdo->rollBack();
+            WorkloadNotifier::discard();
+            $response->json(['success' => false, 'message' => 'Could not save. Nothing was changed.'], 500);
+            return;
+        }
+        $response->json(['success' => true, 'requests' => array_map(fn($id) => $model->find($id), $ids)]);
+    }
+
     /**
      * DELETE /workload/requests/{id}: withdraw a request while it is still
      * pending. Only its sender or the lecturer it is for (404 otherwise, so
@@ -254,6 +547,12 @@ class DutyRequestsController extends Controller
         if ($req === null || !$model->cancelOwn($id, $_SESSION['staff_code'])) {
             $response->json(['success' => false, 'message' => 'No pending request of yours with that id.'], 404);
             return;
+        }
+        // A grouped request is withdrawn as one.
+        foreach ($model->groupIds($id) as $other) {
+            if ($other !== $id) {
+                $model->cancelOwn($other, $_SESSION['staff_code']);
+            }
         }
 
         foreach ($this->coordinators() as $code) {
@@ -338,6 +637,38 @@ class DutyRequestsController extends Controller
             $response->json(['success' => false, 'message' => 'This course has no lecturer in charge to send the request for.'], 409);
         }
         return $lecturers[0];
+    }
+
+    /**
+     * The course as GroupPlacer needs it: its cohort (department, semester,
+     * year), students and staff target this term, and its instructors.
+     */
+    private function courseInfo(Response $response, array $term, string $code): array
+    {
+        $stmt = Database::getConnection()->prepare("SELECT department, semester, year_of_study FROM courses WHERE code = :c");
+        $stmt->execute(['c' => $code]);
+        $c = $stmt->fetch(PDO::FETCH_ASSOC);
+        if ($c === false) {
+            $response->json(['success' => false, 'message' => 'There is no such course.'], 404);
+        }
+        $row = (new CourseWorkloadModel())->course($term, $code) ?? [];
+        return [
+            'code'              => $code,
+            'department'        => $c['department'],
+            'semester'          => (int) $c['semester'],
+            'year'              => (int) $c['year_of_study'],
+            'students'          => $row['students'] ?? null,
+            'target'            => $row['target'] ?? 2,
+            'target_is_default' => $row['target_is_default'] ?? true,
+            'instructors'       => $row['instructors'] ?? [],
+        ];
+    }
+
+    /** $value if it is a real 'YYYY-MM-DD' date, else null. */
+    private function isoDate(string $value): ?string
+    {
+        $d = \DateTimeImmutable::createFromFormat('!Y-m-d', $value);
+        return $d !== false && $d->format('Y-m-d') === $value ? $value : null;
     }
 
     /** The codes of every active Workload Coordinator (they get new requests). */
