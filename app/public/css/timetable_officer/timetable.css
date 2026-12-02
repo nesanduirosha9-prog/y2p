@@ -272,6 +272,20 @@
     overflow: hidden;
 }
 
+/* A class shared with a twin course (migration 066). On the twin's grid it
+   is read-only: hatched, and edited on the other department's grid. */
+.tt-block-twin {
+    font-family: inherit;
+    font-weight: 500;
+    font-size: 0.85em;
+    opacity: 0.75;
+}
+
+.tt-block.tt-block-shared {
+    background-image: repeating-linear-gradient(135deg, rgba(255, 255, 255, 0.45) 0 6px, transparent 6px 12px);
+    border-left-style: dashed;
+}
+
 .tt-block-code {
     font-family: 'JetBrains Mono', monospace;
     font-weight: 700;

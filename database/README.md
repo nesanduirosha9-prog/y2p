@@ -105,13 +105,24 @@ header comment for the reasoning behind its specific key.
 | `timetable_schedule_requests` | `050_create_schedule_requests.sql` | A staff member asks for weekly timetable slots for a course; the Coordinator approves or rejects. UUID PK, `term_id` (RESTRICT), session type, weeks, status (pending / approved / rejected / cancelled) and the decision (`decided_by`, `decided_at`, `decision_note`). Moved out of 005, which had them appended with INT ids |
 | `timetable_schedule_request_slots` | `050_create_schedule_requests.sql` | The weekly slots of a schedule request; PK `(request_id, day_of_week, start_hour)`, hours 8 AM to 5 PM |
 | *(051)* `duty_requests` groups | `051_alter_duty_requests_groups.sql` | Adds `kind` (session / extra), `group_id`, `group_no`, `group_size`: the Assign Staff bar saves one request per group, linked by `group_id`, and a group is approved, rejected or withdrawn as one |
+| *(066)* `courses.taught_with` + view `course_sessions` | `066_alter_courses_taught_with.sql` | Twin courses: an SCS course taught together with an IS course (ENH1303 with EN1203) names it in `taught_with`. The shared class is stored once, under the IS code. The view `course_sessions` lists every session once per course that attends it (the twin's copy carries the twin's code, department and year; `row_course` is the stored course). Course and year queries read the view; room queries read `timetable_sessions` |
 
-Every Timetable Officer screen reads from these tables — there is no
-hardcoded sample data in those controllers. The screens render fine against
-an empty database; `--seed` loads the sample rows. The instructor-side
-`workload`/`messages`/`requests` pages still render hardcoded PHP
-arrays (per `docs/DESIGN_PATTERNS_PLAN.md` item 8) — their tables exist now,
-but wiring each page to a real Model is separate follow-up work.
+Not every page reads from these tables yet. Until 2026-12-02 this section
+said there was no hardcoded data in the Timetable Officer's screens, which
+wasn't true: the timetable page had a fixed year list (2024/2025), made-up
+past-year grids with old course codes, and a "Publish" button that only
+wrote to the browser's localStorage. Those are gone now. The year list comes
+from `terms`, and any year other than the current one says its time table
+is not kept, because `timetable_sessions` holds a single live time table
+with no term column.
+
+Pages that still show fixed sample data:
+- **Messages** (`MessagesController`): the conversations are PHP arrays.
+- **Requests** (`/instructor/requests`, not in the sidebar): static rows.
+  Nothing reads `support_requests` (015).
+
+The other pages read the database. They render against an empty database,
+and `--seed` loads the sample rows.
 
 ## Seeded accounts
 

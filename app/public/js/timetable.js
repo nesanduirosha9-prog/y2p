@@ -1,8 +1,12 @@
 // Timetable interactions: lecturer/room filters, interactive slot side-panel
-// (view, edit, save, delete), publication flow, and past years archive dropdown.
+// (view, edit, save, delete) and the Academic Year dropdown.
 // Schedule / edit / delete persist through /timetable/sessions
 // (TimetableSessionsController) and then reload the page — see saveSession().
-// Publish still only writes localStorage, and the archive is hardcoded below.
+// Phase E: the years come from `terms`; another year than the current one
+// shows "not kept" (sessions are one live time table). The fake past-year
+// grids and the localStorage "publish" are gone. A block with
+// data-shared-from is a class the SCS twin shares with its IS course
+// (migration 066): read-only here, edited on the IS grid.
 
 document.addEventListener('DOMContentLoaded', function () {
     const view = document.querySelector('.tt-view');
@@ -26,14 +30,6 @@ document.addEventListener('DOMContentLoaded', function () {
     const archiveNotice = document.getElementById('archiveNotice');
     const archiveYearLabel = document.getElementById('archiveYearLabel');
     const returnToCurrentYearBtn = document.getElementById('returnToCurrentYearBtn');
-    const publishTimetableBtn = document.getElementById('publishTimetableBtn');
-    const pubBadge = document.getElementById('pubBadge');
-
-    // Publish Modal
-    const publishModal = document.getElementById('publishModal');
-    const closePublishModal = document.getElementById('closePublishModal');
-    const cancelPublishBtn = document.getElementById('cancelPublishBtn');
-    const confirmPublishBtn = document.getElementById('confirmPublishBtn');
 
     // Side Panel elements
     const sidePanel = document.getElementById('ttSidePanel');
@@ -50,7 +46,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const DAY_KEYS = ['mon', 'tue', 'wed', 'thu', 'fri'];
     const DAY_LABELS = { mon: 'Monday', tue: 'Tuesday', wed: 'Wednesday', thu: 'Thursday', fri: 'Friday' };
     const DAY_SHORT = { mon: 'Mon', tue: 'Tue', wed: 'Wed', thu: 'Thu', fri: 'Fri' };
-    const HOURS = [8, 9, 10, 11, 12, 13, 14, 15, 16];
+    const HOURS = [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18];   // sessions end by 7 PM
 
     const coursesMap = window.__ttCourses || {};
     const roomsList = window.__ttRooms || [];
@@ -59,8 +55,6 @@ document.addEventListener('DOMContentLoaded', function () {
     let selecting = false;
     let selectedCells = []; // { el, dayKey, hour }
 
-    // Save initial grid HTML to restore when returning from archive
-    let currentYearGridHtml = grid.innerHTML;
 
     function hourLabel(h) {
         const suffix = h < 12 ? 'AM' : 'PM';
@@ -137,12 +131,6 @@ document.addEventListener('DOMContentLoaded', function () {
     // Toolbar filters. Panel forms are enhanced in openPanel().
     SearchableSelect.enhance(document);
 
-    function setDraftStatus() {
-        if (isArchive) return;
-        pubBadge.className = 'pub-badge draft';
-        pubBadge.innerHTML = '<i class="fa-solid fa-pen-ruler"></i> Unpublished Changes';
-    }
-
     // ------------------------------------------------------------------
     // Side Panel Mechanics
     // ------------------------------------------------------------------
@@ -204,13 +192,18 @@ document.addEventListener('DOMContentLoaded', function () {
             ${field('Time', timeRange(startHour, duration))}
             ${field('Duration', duration + (duration === 1 ? ' hour' : ' hours'))}
             ${field('Batch', `Year ${year} ${dept.toUpperCase()} · Sem ${sem}`)}
+            ${d.twin ? field('Taught with', d.twin) : ''}
         `;
 
+        // A class shared with the IS course (migration 066) is stored, and
+        // edited, under that course on the other department's grid.
+        const sharedFrom = d.sharedFrom || '';
+        const otherDept = dept === 'cs' ? 'Information Systems' : 'Computer Science';
         let footer = '';
-        if (isArchive) {
+        if (sharedFrom) {
             footer = `
                 <div class="tsp-readonly-badge">
-                    <i class="fa-solid fa-lock"></i> Past Year Timetable (Read-Only)
+                    <i class="fa-solid fa-lock"></i> Shared with ${esc(sharedFrom)}: edit it on the ${otherDept} grid
                 </div>
             `;
         } else {
@@ -228,7 +221,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
         openPanel(d.code, courseTitle, body, footer);
 
-        if (!isArchive) {
+        if (!sharedFrom) {
             document.getElementById('tspEditBtn').addEventListener('click', () => {
                 openEditSessionForm(block);
             });
@@ -292,7 +285,6 @@ document.addEventListener('DOMContentLoaded', function () {
                 <select class="tsp-select" id="editSessionType">
                     <option value="lecture" ${currentType === 'lecture' ? 'selected' : ''}>Lecture</option>
                     <option value="tutorial" ${currentType === 'tutorial' ? 'selected' : ''}>Tutorial</option>
-                    <option value="lab" ${currentType === 'lab' ? 'selected' : ''}>Lab</option>
                     <option value="practical" ${currentType === 'practical' ? 'selected' : ''}>Practical</option>
                 </select>
             </div>
@@ -416,7 +408,6 @@ document.addEventListener('DOMContentLoaded', function () {
                 <select class="tsp-select" id="newSessionType">
                     <option value="lecture">Lecture</option>
                     <option value="tutorial">Tutorial</option>
-                    <option value="lab">Lab</option>
                     <option value="practical">Practical</option>
                 </select>
             </div>
@@ -597,143 +588,10 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     // ------------------------------------------------------------------
-    // Publish Flow
+    // Academic Year: only the current year's time table is kept
     // ------------------------------------------------------------------
-    if (publishTimetableBtn) {
-        publishTimetableBtn.addEventListener('click', function () {
-            if (isArchive) return;
-            publishModal.hidden = false;
-        });
-    }
-
-    if (closePublishModal) closePublishModal.addEventListener('click', () => { publishModal.hidden = true; });
-    if (cancelPublishBtn) cancelPublishBtn.addEventListener('click', () => { publishModal.hidden = true; });
-
-    if (confirmPublishBtn) {
-        confirmPublishBtn.addEventListener('click', function () {
-            // Collect all current session blocks from grid
-            const currentSessions = [];
-            grid.querySelectorAll('.tt-block').forEach(b => {
-                currentSessions.push({
-                    code: b.dataset.code,
-                    title: b.dataset.title,
-                    location: b.dataset.location,
-                    type: b.dataset.type,
-                    day: b.dataset.dayKey,
-                    start: parseInt(b.dataset.startHour, 10),
-                    duration: parseInt(b.dataset.duration, 10),
-                    lecturer: b.dataset.lecturer || 'TBA'
-                });
-            });
-
-            // Persist to localStorage for system-wide sync (including student timetable view)
-            const storageKey = `staffsync_published_${dept}_${sem}_${year}`;
-            try {
-                localStorage.setItem(storageKey, JSON.stringify(currentSessions));
-                localStorage.setItem(`staffsync_published_time_${dept}_${sem}_${year}`, new Date().toLocaleTimeString());
-            } catch (err) {
-                console.warn('LocalStorage save failed:', err);
-            }
-
-            // Update UI status badge
-            pubBadge.className = 'pub-badge published';
-            pubBadge.innerHTML = '<i class="fa-solid fa-circle-check"></i> Published (Just now)';
-
-            publishModal.hidden = true;
-            showToast('Timetable published! Student timetable has been updated across the system.');
-        });
-    }
-
-    // ------------------------------------------------------------------
-    // Past Years Datasets & Archive Handling
-    // ------------------------------------------------------------------
-    const pastYearsData = {
-        '2023/2024': {
-            'cs': [
-                { code: 'CS1101', title: 'Intro to Programming', location: 'LAB-A', type: 'lab', day: 'mon', start: 8, duration: 2, lecturer: 'Prof. D. Nawarathne' },
-                { code: 'CS1102', title: 'Discrete Mathematics', location: 'LT-301', type: 'lecture', day: 'tue', start: 10, duration: 2, lecturer: 'Dr. S. Chandrasekara' },
-                { code: 'CS1103', title: 'Computer Systems', location: 'LT-105', type: 'tutorial', day: 'wed', start: 13, duration: 2, lecturer: 'Dr. K. Attanayake' },
-                { code: 'CS1104', title: 'Calculus', location: 'LT-201', type: 'lecture', day: 'thu', start: 9, duration: 2, lecturer: 'Dr. L. Obeyesekere' },
-                { code: 'CS1101', title: 'Programming Practical', location: 'LAB-B', type: 'practical', day: 'fri', start: 14, duration: 2, lecturer: 'Prof. D. Nawarathne' }
-            ],
-            'is': [
-                { code: 'IS1101', title: 'Foundations of IS', location: 'LT-201', type: 'lecture', day: 'mon', start: 9, duration: 2, lecturer: 'Dr. K. Attanayake' },
-                { code: 'IS1102', title: 'Business Processes', location: 'LT-401', type: 'lecture', day: 'tue', start: 13, duration: 2, lecturer: 'Dr. L. Obeyesekere' },
-                { code: 'IS1103', title: 'Information Systems Lab', location: 'LAB-B', type: 'lab', day: 'fri', start: 10, duration: 2, lecturer: 'Dr. K. Attanayake' }
-            ]
-        },
-        '2022/2023': {
-            'cs': [
-                { code: 'CS1101', title: 'Intro to Programming', location: 'LAB-A', type: 'lab', day: 'mon', start: 10, duration: 2, lecturer: 'Prof. D. Nawarathne' },
-                { code: 'CS1102', title: 'Discrete Mathematics', location: 'LT-401', type: 'lecture', day: 'wed', start: 8, duration: 2, lecturer: 'Dr. S. Chandrasekara' },
-                { code: 'CS1103', title: 'Computer Systems', location: 'LT-302', type: 'lecture', day: 'thu', start: 13, duration: 2, lecturer: 'Dr. K. Attanayake' },
-                { code: 'CS1104', title: 'Calculus', location: 'LT-201', type: 'tutorial', day: 'fri', start: 9, duration: 2, lecturer: 'Dr. L. Obeyesekere' }
-            ],
-            'is': [
-                { code: 'IS1101', title: 'Foundations of IS', location: 'LT-301', type: 'lecture', day: 'mon', start: 8, duration: 2, lecturer: 'Dr. K. Attanayake' },
-                { code: 'IS1102', title: 'Business Processes', location: 'LT-201', type: 'lecture', day: 'wed', start: 14, duration: 2, lecturer: 'Dr. L. Obeyesekere' },
-                { code: 'IS1103', title: 'Information Systems Lab', location: 'LAB-A', type: 'lab', day: 'thu', start: 10, duration: 2, lecturer: 'Dr. K. Attanayake' }
-            ]
-        }
-    };
-
-    function renderPastYearGrid(yearKey) {
-        const yearData = (pastYearsData[yearKey] && pastYearsData[yearKey][dept]) || [];
-        const occupied = {};
-        yearData.forEach(s => {
-            for (let i = 0; i < s.duration; i++) {
-                occupied[s.day] = occupied[s.day] || {};
-                occupied[s.day][s.start + i] = (i === 0 ? s : 'busy');
-            }
-        });
-
-        let html = '<div class="tt-grid-corner" style="grid-column: 1; grid-row: 1;"></div>';
-        DAY_KEYS.forEach((k, colIndex) => {
-            html += `<div class="tt-grid-day-head" style="grid-column: ${colIndex + 2}; grid-row: 1;">${DAY_LABELS[k]}</div>`;
-        });
-
-        HOURS.forEach((h, rowIndex) => {
-            html += `<div class="tt-grid-time" style="grid-column: 1; grid-row: ${rowIndex + 2};">${hourLabel(h)}</div>`;
-            DAY_KEYS.forEach((dayKey, colIndex) => {
-                const cell = (occupied[dayKey] || {})[h];
-                const isLunch = h === 12;
-                const col = colIndex + 2;
-                const row = rowIndex + 2;
-
-                if (cell === 'busy') return;
-
-                if (cell) {
-                    html += `
-                        <div class="tt-block type-${cell.type}"
-                             style="grid-column:${col}; grid-row:${row} / span ${cell.duration};"
-                             data-code="${cell.code}"
-                             data-title="${cell.title}"
-                             data-location="${cell.location}"
-                             data-type="${cell.type}"
-                             data-day="${DAY_LABELS[dayKey]}"
-                             data-day-key="${dayKey}"
-                             data-start="${hourLabel(h)}"
-                             data-start-hour="${h}"
-                             data-duration="${cell.duration}"
-                             data-lecturer="${cell.lecturer || 'TBA'}">
-                            <p class="tt-block-code">${cell.code}</p>
-                            <p class="tt-block-title">${cell.title}</p>
-                            <p class="tt-block-loc">${cell.location}</p>
-                        </div>
-                    `;
-                } else {
-                    html += `
-                        <div class="tt-cell ${isLunch ? 'tt-cell-lunch' : ''}" style="grid-column:${col}; grid-row:${row}; cursor: default;"
-                             data-day="${DAY_LABELS[dayKey]}" data-day-key="${dayKey}" data-hour="${h}">
-                            ${isLunch && dayKey === 'wed' ? '<span class="lunch-label">Lunch Break</span>' : ''}
-                        </div>
-                    `;
-                }
-            });
-        });
-
-        grid.innerHTML = html;
-    }
+    const gridRow = view.querySelector('.tt-body');
+    const currentYear = academicYearSelect ? academicYearSelect.dataset.current : '';
 
     if (academicYearSelect) {
         academicYearSelect.addEventListener('change', function () {
@@ -741,36 +599,21 @@ document.addEventListener('DOMContentLoaded', function () {
             closePanel();
             if (selecting) exitSelectionMode();
 
-            if (selectedYear !== '2024/2025') {
-                // Past Year: Read-only archive mode
-                isArchive = true;
-                archiveYearLabel.textContent = selectedYear;
-                archiveNotice.hidden = false;
-                publishTimetableBtn.disabled = true;
-                publishTimetableBtn.style.opacity = '0.5';
-                scheduleToggleBtn.disabled = true;
-                scheduleToggleBtn.style.opacity = '0.5';
-
-                renderPastYearGrid(selectedYear);
-                legendHint.textContent = `Viewing ${selectedYear} archive · Sessions are read-only`;
-            } else {
-                // Return to Current Year
-                isArchive = false;
-                archiveNotice.hidden = true;
-                publishTimetableBtn.disabled = false;
-                publishTimetableBtn.style.opacity = '';
-                scheduleToggleBtn.disabled = false;
-                scheduleToggleBtn.style.opacity = '';
-
-                grid.innerHTML = currentYearGridHtml;
-                legendHint.textContent = 'Click any slot or session block for details & actions';
-            }
+            isArchive = selectedYear !== currentYear;
+            archiveYearLabel.textContent = selectedYear;
+            archiveNotice.hidden = !isArchive;
+            if (gridRow) gridRow.style.display = isArchive ? 'none' : '';   // .tt-body is display:flex, so `hidden` alone wouldn't hide it
+            scheduleToggleBtn.disabled = isArchive;
+            scheduleToggleBtn.style.opacity = isArchive ? '0.5' : '';
+            legendHint.textContent = isArchive
+                ? `The ${selectedYear} time table is not kept`
+                : 'Click any slot or session block for details & actions';
         });
     }
 
     if (returnToCurrentYearBtn) {
         returnToCurrentYearBtn.addEventListener('click', function () {
-            academicYearSelect.value = '2024/2025';
+            academicYearSelect.value = currentYear;
             academicYearSelect.dispatchEvent(new Event('change'));
         });
     }

@@ -5,7 +5,8 @@
 -- same course, day and hours (the Workload counts it once). Groups (Gr. 1,
 -- Gr. 2) are separate sessions. P = practical, T = tutorial, L = lecture.
 -- A session shared by an IS course and its SCS twin is one row, under the
--- IS code: the table's key (room, day, hour) can hold only one course.
+-- IS code: the table's key (room, day, hour) can hold only one course. The
+-- twin reads it through courses.taught_with (seed 003, migration 066).
 -- managed_by_code is the Timetable Officer who manages the time table (TMO,
 -- the EER's Manages): who teaches a session comes from course_staff (004).
 -- Re-runnable: clears the table first.

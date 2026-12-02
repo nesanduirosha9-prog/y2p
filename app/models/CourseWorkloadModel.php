@@ -202,13 +202,15 @@ class CourseWorkloadModel
         // 3. Weekly hours per course and session type, from the timetable;
         //    not for an archived term (it has its frozen values). DISTINCT
         //    first, so a lab taught in two rooms at the same time counts once:
-        //    an instructor attends one of the groups, not both.
+        //    an instructor attends one of the groups, not both. A twin course
+        //    counts the classes it shares with its IS course (course_sessions,
+        //    migration 066).
         $hoursByType = [];   // course code => [session type => hours a week]
         if (!$archived) {
             $stmt = $pdo->prepare(
                 "SELECT t.course_code, t.session_type, SUM(t.duration_hours) AS hours
                  FROM (SELECT DISTINCT course_code, session_type, day_of_week, start_hour, duration_hours
-                       FROM timetable_sessions WHERE semester = :sem) t
+                       FROM course_sessions WHERE semester = :sem) t
                  GROUP BY t.course_code, t.session_type"
             );
             $stmt->execute(['sem' => $term['semester']]);
@@ -341,6 +343,8 @@ class CourseWorkloadModel
      *    'start_hour' => 8, 'duration_hours' => 2, 'session_type' => 'lab']
      * An archived term has none: its sessions are not kept (until Part 2
      * gives sessions a term_id), only its frozen hours.
+     * A twin course's shared classes are its own (course_sessions, migration
+     * 066); 'row_course' is the course the row is stored under.
      */
     public function sessionsForInstructor(string $staff, array $term): array
     {
@@ -368,11 +372,11 @@ class CourseWorkloadModel
             $params['c' . $i] = $code;
         }
         $stmt = Database::getConnection()->prepare(
-            "SELECT DISTINCT ts.course_code, c.title, ts.day_of_week, ts.start_hour, ts.duration_hours, ts.session_type
-             FROM timetable_sessions ts
+            "SELECT DISTINCT ts.course_code, ts.row_course, c.title, ts.day_of_week, ts.start_hour, ts.duration_hours, ts.session_type
+             FROM course_sessions ts
              JOIN courses c ON c.code = ts.course_code
              WHERE ts.semester = :sem AND ts.course_code IN (" . implode(', ', $placeholders) . ")
-             ORDER BY FIELD(ts.day_of_week, 'mon', 'tue', 'wed', 'thu', 'fri'), ts.start_hour"
+             ORDER BY FIELD(ts.day_of_week, 'mon', 'tue', 'wed', 'thu', 'fri'), ts.start_hour, ts.course_code"
         );
         $stmt->execute($params);
 
@@ -383,6 +387,7 @@ class CourseWorkloadModel
             }
             $out[] = [
                 'course_code'    => $row['course_code'],
+                'row_course'     => $row['row_course'],
                 'course_name'    => $row['title'],
                 'day_of_week'    => $row['day_of_week'],
                 'start_hour'     => (int) $row['start_hour'],

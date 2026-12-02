@@ -9,7 +9,8 @@
 -- keeps the first (IS4117 = CS4111, IS4118 = CS4117, SCS4215 = CS4115, SCS4219 = CS4109, SCS4222 = CS4125).
 -- An IS course and its SCS twin taught together (EN1203 / ENH1303 ...) are
 -- two courses; their shared sessions are seeded once, under the IS code
--- (seed 005). Re-runnable: `code` is the key, rows are upserted.
+-- (seed 005), and the twin names that course in taught_with (migration 066).
+-- Re-runnable: `code` is the key, rows are upserted.
 
 -- The sample catalogue this replaced (2026-11-30): deleted by code, so a
 -- course added by hand stays. Everything of theirs cascades away
@@ -90,3 +91,27 @@ ON DUPLICATE KEY UPDATE
     department    = VALUES(department),
     year_of_study = VALUES(year_of_study),
     semester      = VALUES(semester);
+
+-- The twins: each SCS course taught with an IS course reads that course's
+-- sessions as its own (the course_sessions view). Every other course of
+-- this catalogue: none.
+UPDATE courses SET taught_with = CASE code
+    WHEN 'ENH1303' THEN 'EN1203'
+    WHEN 'ENH2301' THEN 'EN2201'
+    WHEN 'ENH3302' THEN 'EN3202'
+    WHEN 'SCS2301' THEN 'IS2201'
+    WHEN 'SCS3316' THEN 'IS3215'
+    WHEN 'SCS3317' THEN 'IS3214'
+    WHEN 'SCS4213' THEN 'IS4113'
+    WHEN 'SCS4217' THEN 'IS4118'
+    WHEN 'SCS4225' THEN 'IS4119'
+    WHEN 'SCS4226' THEN 'IS4117'
+    ELSE NULL END
+WHERE code IN (
+    'EXTENG', 'EN1203', 'IS1208', 'IS1209', 'IS1210', 'IS1211', 'IS1212', 'IS1213', 'IS1214', 'ENH1303',
+    'SCS1308', 'SCS1309', 'SCS1310', 'SCS1311', 'SCS1312', 'EN2201', 'IS2201', 'IS2208', 'IS2209', 'IS2210',
+    'IS2211', 'IS2212', 'ENH2301', 'SCS2301', 'SCS2310', 'SCS2311', 'SCS2312', 'SCS2313', 'SCS2314', 'SCS2315',
+    'EN3202', 'IS3214', 'IS3215', 'IS3216', 'IS3217', 'IS3218', 'IS3219', 'IS3220', 'IS3221', 'ENH3302',
+    'SCS3313', 'SCS3314', 'SCS3315', 'SCS3316', 'SCS3317', 'IS4101', 'IS4104', 'IS4111', 'IS4112', 'IS4113',
+    'IS4114', 'IS4115', 'IS4116', 'IS4117', 'IS4118', 'IS4119', 'SCS4211', 'SCS4213', 'SCS4214', 'SCS4215',
+    'SCS4217', 'SCS4218', 'SCS4219', 'SCS4221', 'SCS4222', 'SCS4225', 'SCS4226');

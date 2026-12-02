@@ -581,7 +581,7 @@ class DutyRequestsController extends Controller
         }
         $stmt = Database::getConnection()->prepare(
             "SELECT ts.course_code, c.title, ts.day_of_week, ts.start_hour, ts.duration_hours, ts.session_type, ts.room_code
-             FROM timetable_sessions ts JOIN courses c ON c.code = ts.course_code
+             FROM course_sessions ts JOIN courses c ON c.code = ts.course_code
              WHERE ts.course_code = :course AND ts.day_of_week = :day AND ts.start_hour = :start AND ts.semester = :sem
              ORDER BY ts.room_code LIMIT 1"
         );

@@ -74,12 +74,13 @@ class AvailabilityModel
         // until Part 2 gives sessions a term_id; an archived term keeps no
         // sessions). One row = one session, which can last several hours. A
         // session makes the course's instructors busy only if its session
-        // type is one the course's type attends.
+        // type is one the course's type attends. A twin course's shared
+        // classes are its own (course_sessions, migration 066).
         $sessions = [];
         if ($term !== null && $term['status'] !== 'archived') {
             $stmt = $pdo->prepare(
                 "SELECT course_code, session_type, day_of_week, start_hour, duration_hours
-                 FROM timetable_sessions
+                 FROM course_sessions
                  WHERE semester = :sem"
             );
             $stmt->execute([':sem' => $term['semester']]);

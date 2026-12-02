@@ -22,9 +22,14 @@ use app\models\TimetableSessionModel;
 class TimetableSessionsController extends Controller
 {
     private const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri'];
-    private const TYPES = ['lecture', 'tutorial', 'lab', 'practical'];
+    // No 'lab' (Phase E): the real time table calls every lab class a
+    // practical. The column's ENUM still has it, for old rows.
+    private const TYPES = ['lecture', 'tutorial', 'practical'];
     private const DAY_START = 8;  // first grid row
-    private const DAY_END = 17;   // a session must finish by 5 PM (last row is 4 PM)
+    // A session must finish by 7 PM (last row is 6 PM): the real time table
+    // has evening classes (IS3216's practical, Mon 5–7 PM). Duties and
+    // schedule requests still end by 5 PM (DutyModel::DAY_END).
+    private const DAY_END = 19;
     private const LUNCH = 12;     // the 12–1 PM row is the lunch break
 
     public function store(Request $request, Response $response)
@@ -149,7 +154,7 @@ class TimetableSessionsController extends Controller
 
         $end = $d['start_hour'] + $d['duration_hours'];
         if ($d['start_hour'] < self::DAY_START || $end > self::DAY_END) {
-            return [null, 'Sessions must run between 8 AM and 5 PM.'];
+            return [null, 'Sessions must run between 8 AM and 7 PM.'];
         }
         if ($d['start_hour'] <= self::LUNCH && $end > self::LUNCH) {
             return [null, 'Sessions cannot run through the 12–1 PM lunch break.'];

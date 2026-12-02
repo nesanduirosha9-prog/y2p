@@ -52,7 +52,7 @@ class TermWorkload
             );
             // The timetable's type per course (defaultType() of its session
             // types), the default a Coordinator's type overrides.
-            $stmt = $pdo->prepare("SELECT DISTINCT course_code, session_type FROM timetable_sessions WHERE semester = :sem");
+            $stmt = $pdo->prepare("SELECT DISTINCT course_code, session_type FROM course_sessions WHERE semester = :sem");
             $stmt->execute(['sem' => $old['semester']]);
             $sessionTypes = [];   // course code => ['lecture', 'lab', …]
             foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {

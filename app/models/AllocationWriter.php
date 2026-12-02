@@ -393,7 +393,7 @@ class AllocationWriter
         $type = $snap['support_type'];
         if ($type === null) {
             $types = $pdo->prepare(
-                "SELECT DISTINCT session_type FROM timetable_sessions WHERE course_code = :course AND semester = :sem"
+                "SELECT DISTINCT session_type FROM course_sessions WHERE course_code = :course AND semester = :sem"
             );
             $types->execute(['course' => $course, 'sem' => $term['semester']]);
             $type = WorkloadRules::defaultType($types->fetchAll(PDO::FETCH_COLUMN));
