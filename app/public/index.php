@@ -147,9 +147,6 @@ $router->get('/oldabout', function (Request $request, Response $response) {
 $router->get('/timetable', function (Request $request, Response $response) {
     return (new TimetableController())->index($request);
 });
-$router->post('/timetable/schedule', function (Request $request, Response $response) {
-    return (new TimetableController())->schedule($request);
-});
 $router->post('/timetable/scheduleRequest', function (Request $request, Response $response) {
     return (new TimetableController())->scheduleRequest($request);
 });

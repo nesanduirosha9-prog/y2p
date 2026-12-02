@@ -152,222 +152,343 @@ class TimetableSessionModel
 
 
 
-    public function session_request_create(array $data): bool
+    // ---- Schedule requests, staff side (migration 050) --------------------
+    // An academic staff member asks for extra weekly slots for a course they
+    // teach. Each method below returns ['code' => HTTP status, …]: 200 with
+    // the result, or 403/404/409/422 with a 'message' the page shows as is.
+    // The Coordinator approves or rejects in the Duties tab (Phase C).
+
+    /** The types a request may ask for, as the panel's select shows them. */
+    public const REQUEST_TYPES = ['lecture' => 'Lecture', 'tutorial' => 'Tutorial', 'practical' => 'Practical'];
+
+    /**
+     * The courses $staff may request slots for: the ones they lecture or
+     * instruct (course_staff) in the term's semester.
+     *   [['code' => 'SCS2201', 'title' => '…', 'year_of_study' => 2], …]
+     */
+    public function requestableCourses(string $staff, array $term): array
     {
-    $pdo = Database::getConnection();
-
-    // A request belongs to the current (published) term; with none, there is
-    // nothing to request slots in.
-    $termId = TermModel::current()['id'] ?? null;
-    if ($termId === null) {
-        error_log("Failed to create schedule request: no published term");
-        return false;
+        $stmt = Database::getConnection()->prepare(
+            "SELECT c.code, c.title, c.year_of_study
+             FROM course_staff cs
+             JOIN courses c ON c.code = cs.course_code
+             WHERE cs.staff_code = :staff AND c.semester = :sem
+             ORDER BY c.code"
+        );
+        $stmt->execute(['staff' => $staff, 'sem' => (int) $term['semester']]);
+        return array_map(fn($c) => ['code' => $c['code'], 'title' => $c['title'], 'year_of_study' => (int) $c['year_of_study']],
+                         $stmt->fetchAll(PDO::FETCH_ASSOC));
     }
 
-    try {
-        // Begin transaction to ensure both parent request and child slots are saved together
-        $pdo->beginTransaction();
+    /** The term's teaching weeks not over yet (their Friday is today or later): the most a request may ask for. */
+    public static function requestWeeksLeft(array $term): int
+    {
+        $today = \app\core\Clock::today();
+        return count(array_filter(AcademicCalendar::teachingWeeks($term), fn($w) => $w['friday'] >= $today));
+    }
 
-        // 1. Insert the main request, with a generated UUID as its id
-        $requestId = Uuid::v4();
+    /**
+     * Checks a request's fields, as sent by the panel, and returns them clean:
+     *   ['code' => 200, 'course_code', 'year_of_study', 'session_type', 'weeks', 'description',
+     *    'slots' => [['day_of_week' => 'mon', 'start_hour' => 10, 'duration_hours' => 2], …]]
+     * or ['code' => 422, 'message' => '…'] for the first problem found.
+     * $ignoreId is the request being edited, so it never clashes with itself.
+     */
+    public function cleanScheduleRequest(array $body, string $staff, array $term, ?string $ignoreId = null): array
+    {
+        $bad = fn(string $message) => ['code' => 422, 'message' => $message];
+
+        // 1. A course this person teaches this semester.
+        $courseCode = is_string($body['course_code'] ?? null) ? $body['course_code'] : '';
+        $course = null;
+        foreach ($this->requestableCourses($staff, $term) as $c) {
+            if ($c['code'] === $courseCode) {
+                $course = $c;
+            }
+        }
+        if ($course === null) {
+            return $bad($courseCode === '' ? 'Pick a course.' : "You don't teach $courseCode this semester.");
+        }
+
+        // 2. A type from the list.
+        $type = $body['session_type'] ?? null;
+        if (!is_string($type) || !isset(self::REQUEST_TYPES[$type])) {
+            return $bad('Pick a type: lecture, tutorial or practical.');
+        }
+
+        // 3. 1 to N weeks, N = the teaching weeks left this term.
+        $left  = self::requestWeeksLeft($term);
+        $weeks = filter_var($body['for_how_many_weeks'] ?? null, FILTER_VALIDATE_INT);
+        if ($left === 0) {
+            return $bad('No teaching weeks are left this term.');
+        }
+        if ($weeks === false || $weeks < 1 || $weeks > $left) {
+            return $bad("Weeks must be 1 to $left (the teaching weeks left this term).");
+        }
+
+        // 4. The description: optional, at most 1000 characters.
+        $description = trim(is_string($body['description'] ?? null) ? $body['description'] : '');
+        if (mb_strlen($description) > 1000) {
+            return $bad('The description is too long (1000 characters at most).');
+        }
+
+        // 5. The slots: 1 to 10, each Mon–Fri, starting 8:00–16:00 and ending by 17:00.
+        $raw = $body['slots'] ?? null;
+        if (!is_array($raw) || $raw === [] || count($raw) > 10) {
+            return $bad('Pick 1 to 10 slots on the grid.');
+        }
+        $slots = [];
+        foreach ($raw as $s) {
+            $day   = is_array($s) ? ($s['day_of_week'] ?? null) : null;
+            $start = is_array($s) ? filter_var($s['start_hour'] ?? null, FILTER_VALIDATE_INT) : false;
+            $dur   = is_array($s) ? filter_var($s['duration_hours'] ?? 1, FILTER_VALIDATE_INT) : false;
+            if (!in_array($day, ['mon', 'tue', 'wed', 'thu', 'fri'], true) || $start === false || $dur === false
+                || $start < 8 || $start > 16 || $dur < 1 || $start + $dur > 17) {
+                return $bad('Each slot must be Monday to Friday, start from 8:00 and end by 17:00.');
+            }
+            $slots[] = ['day_of_week' => $day, 'start_hour' => $start, 'duration_hours' => $dur];
+        }
+        usort($slots, fn($a, $b) => [self::DAY_ORDER[$a['day_of_week']], $a['start_hour']] <=> [self::DAY_ORDER[$b['day_of_week']], $b['start_hour']]);
+        for ($i = 1; $i < count($slots); $i++) {
+            $p = $slots[$i - 1];
+            if ($p['day_of_week'] === $slots[$i]['day_of_week'] && $p['start_hour'] + $p['duration_hours'] > $slots[$i]['start_hour']) {
+                return $bad(self::slotLabel($slots[$i]) . ' overlaps another slot of this request.');
+            }
+        }
+
+        // 6. No slot on a class or an open request it would clash with.
+        foreach ($slots as $s) {
+            $clash = $this->requestClash($s, $staff, $course, $term, $ignoreId);
+            if ($clash !== null) {
+                return $bad(self::slotLabel($s) . " clashes with $clash.");
+            }
+        }
+
+        return ['code' => 200, 'course_code' => $course['code'], 'year_of_study' => $course['year_of_study'],
+                'session_type' => $type, 'weeks' => $weeks, 'description' => $description, 'slots' => $slots];
+    }
+
+    /**
+     * What slot $s would clash with, in words, or null. The same rules as
+     * seed_clashes.sql's schedule request checks:
+     *   - a class this semester of the requester or of the course's lecturers;
+     *   - a class this semester of the course's year (IS and CS together);
+     *   - an open (pending/approved) request of the same year or the same requester.
+     */
+    private function requestClash(array $s, string $staff, array $course, array $term, ?string $ignoreId): ?string
+    {
+        $pdo = Database::getConnection();
+        $at  = ['day' => $s['day_of_week'], 'start' => $s['start_hour'], 'end' => $s['start_hour'] + $s['duration_hours']];
+
         $stmt = $pdo->prepare(
-            "INSERT INTO timetable_schedule_requests
-                (id, term_id, course_code, requester_code, session_type, for_how_many_weeks, description)
-             VALUES
-                (:id, :term_id, :course_code, :requester_code, :session_type, :for_how_many_weeks, :description)"
+            "SELECT x.course_code, x.year_of_study = :year AS same_year
+             FROM timetable_sessions x
+             WHERE x.semester = :sem AND x.day_of_week = :day
+               AND x.start_hour < :end AND :start < x.start_hour + x.duration_hours
+               AND (x.year_of_study = :year2
+                    OR EXISTS (SELECT 1 FROM course_staff l
+                               WHERE l.course_code = x.course_code AND l.assignment_role = 'lecturer'
+                                 AND (l.staff_code = :staff
+                                      OR l.staff_code IN (SELECT staff_code FROM course_staff
+                                                          WHERE course_code = :course AND assignment_role = 'lecturer'))))
+             ORDER BY same_year DESC
+             LIMIT 1"
         );
+        $stmt->execute($at + ['sem' => (int) $term['semester'], 'year' => $course['year_of_study'],
+                              'year2' => $course['year_of_study'], 'staff' => $staff, 'course' => $course['code']]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if ($row) {
+            return $row['same_year']
+                ? "a Year {$course['year_of_study']} class ({$row['course_code']})"
+                : "a class of yours or of the course's lecturers ({$row['course_code']})";
+        }
 
-        $stmt->execute([
-            'id'                 => $requestId,
-            'term_id'            => $termId,
-            'session_type'       => $data['session_type'] ?? 'lecture',
-            'course_code'        => $data['course_code'],
-            'requester_code'     => $data['requester_code'],
-            'for_how_many_weeks' => $data['for_how_many_weeks'],
-            'description'        => $data['description'] ?? null,
-        ]);
-
-        // 2. Insert all the associated slots
-        $slotStmt = $pdo->prepare(
-            "INSERT INTO timetable_schedule_request_slots
-                (request_id, day_of_week, start_hour, duration_hours)
-             VALUES
-                (:request_id, :day_of_week, :start_hour, :duration_hours)"
+        $stmt = $pdo->prepare(
+            "SELECT r.course_code, r.status
+             FROM timetable_schedule_requests r
+             JOIN timetable_schedule_request_slots s ON s.request_id = r.id
+             JOIN courses c ON c.code = r.course_code
+             WHERE r.term_id = :term AND r.status IN ('pending', 'approved') AND r.id <> :ignore
+               AND s.day_of_week = :day AND s.start_hour < :end AND :start < s.start_hour + s.duration_hours
+               AND (c.year_of_study = :year OR r.requester_code = :staff)
+             LIMIT 1"
         );
+        $stmt->execute($at + ['term' => $term['id'], 'ignore' => $ignoreId ?? '',
+                              'year' => $course['year_of_study'], 'staff' => $staff]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$row) {
+            return null;
+        }
+        return ($row['status'] === 'approved' ? 'an' : 'a') . " {$row['status']} request for {$row['course_code']}";
+    }
 
-        foreach ($data['slots'] as $slot) {
-            $slotStmt->execute([
-                'request_id'     => $requestId,
-                'day_of_week'    => $slot['day_of_week'],
-                'start_hour'     => $slot['start_hour'],
-                'duration_hours' => $slot['duration_hours'] ?? 1,
+    /**
+     * Saves a new request from cleanScheduleRequest()'s output, with its
+     * slots, in one transaction. ['code' => 200, 'id' => uuid] or 500.
+     */
+    public function session_request_create(array $clean, string $staff, array $term): array
+    {
+        $pdo = Database::getConnection();
+        $pdo->beginTransaction();
+        try {
+            $id = Uuid::v4();
+            $pdo->prepare(
+                "INSERT INTO timetable_schedule_requests
+                    (id, term_id, course_code, requester_code, session_type, for_how_many_weeks, description)
+                 VALUES (:id, :term, :course, :staff, :type, :weeks, :description)"
+            )->execute([
+                'id' => $id, 'term' => $term['id'], 'course' => $clean['course_code'], 'staff' => $staff,
+                'type' => $clean['session_type'], 'weeks' => $clean['weeks'],
+                'description' => $clean['description'] === '' ? null : $clean['description'],
             ]);
-        }
-
-        // Commit transaction if everything succeeds
-        $pdo->commit();
-
-        return true;
-
-    } catch (\Exception $e) {
-        if ($pdo->inTransaction()) {
+            $this->insertRequestSlots($pdo, $id, $clean['slots']);
+            $pdo->commit();
+            return ['code' => 200, 'id' => $id];
+        } catch (\Throwable $e) {
             $pdo->rollBack();
+            error_log('Failed to create schedule request: ' . $e->getMessage());
+            return ['code' => 500, 'message' => 'Could not save the request. Nothing was changed.'];
         }
-
-        error_log("Failed to create schedule request: " . $e->getMessage());
-
-        return false;
-    }
     }
 
+    /**
+     * Edits the requester's own PENDING request in the current term: its
+     * type, weeks, description and slots (the course stays). The row is
+     * locked first, so a Coordinator's decision can't land in between.
+     */
+    public function session_request_update(string $id, array $body, string $staff, array $term): array
+    {
+        $pdo = Database::getConnection();
+        $pdo->beginTransaction();
+        try {
+            $fail = $this->lockOwnPending($pdo, $id, $staff, $term);
+            if ($fail !== null) {
+                $pdo->rollBack();
+                return $fail;
+            }
+            $course = $pdo->prepare("SELECT course_code FROM timetable_schedule_requests WHERE id = :id");
+            $course->execute(['id' => $id]);
+            $clean = $this->cleanScheduleRequest(['course_code' => $course->fetchColumn()] + $body, $staff, $term, $id);
+            if ($clean['code'] !== 200) {
+                $pdo->rollBack();
+                return $clean;
+            }
 
+            $pdo->prepare(
+                "UPDATE timetable_schedule_requests
+                 SET session_type = :type, for_how_many_weeks = :weeks, description = :description
+                 WHERE id = :id"
+            )->execute([
+                'id' => $id, 'type' => $clean['session_type'], 'weeks' => $clean['weeks'],
+                'description' => $clean['description'] === '' ? null : $clean['description'],
+            ]);
+            $pdo->prepare("DELETE FROM timetable_schedule_request_slots WHERE request_id = :id")->execute(['id' => $id]);
+            $this->insertRequestSlots($pdo, $id, $clean['slots']);
+            $pdo->commit();
+            return ['code' => 200];
+        } catch (\Throwable $e) {
+            $pdo->rollBack();
+            error_log('Failed to update schedule request: ' . $e->getMessage());
+            return ['code' => 500, 'message' => 'Could not save the request. Nothing was changed.'];
+        }
+    }
 
+    /**
+     * Withdraws the requester's own PENDING request: status 'cancelled'. The
+     * row and its slots are kept (the history), and the pages leave it out.
+     */
+    public function session_request_delete(string $id, string $staff, array $term): array
+    {
+        $pdo = Database::getConnection();
+        $pdo->beginTransaction();
+        try {
+            $fail = $this->lockOwnPending($pdo, $id, $staff, $term);
+            if ($fail !== null) {
+                $pdo->rollBack();
+                return $fail;
+            }
+            $pdo->prepare("UPDATE timetable_schedule_requests SET status = 'cancelled' WHERE id = :id")
+                ->execute(['id' => $id]);
+            $pdo->commit();
+            return ['code' => 200];
+        } catch (\Throwable $e) {
+            $pdo->rollBack();
+            error_log('Failed to cancel schedule request: ' . $e->getMessage());
+            return ['code' => 500, 'message' => 'Could not cancel the request. Nothing was changed.'];
+        }
+    }
+
+    /**
+     * Locks request $id (FOR UPDATE, inside the caller's transaction) and
+     * returns null if $staff may change it, else the failure: 404 no such
+     * request, 403 someone else's, 409 decided/cancelled or another term.
+     */
+    private function lockOwnPending(PDO $pdo, string $id, string $staff, array $term): ?array
+    {
+        $stmt = $pdo->prepare(
+            "SELECT requester_code, term_id, status FROM timetable_schedule_requests WHERE id = :id FOR UPDATE"
+        );
+        $stmt->execute(['id' => $id]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$row) {
+            return ['code' => 404, 'message' => 'Schedule request not found.'];
+        }
+        if ($row['requester_code'] !== $staff) {
+            return ['code' => 403, 'message' => 'This is not your request.'];
+        }
+        if ($row['term_id'] !== $term['id']) {
+            return ['code' => 409, 'message' => 'This request belongs to another term.'];
+        }
+        if ($row['status'] !== 'pending') {
+            return ['code' => 409, 'message' => "This request is already {$row['status']}, so it can't be changed."];
+        }
+        return null;
+    }
+
+    private function insertRequestSlots(PDO $pdo, string $id, array $slots): void
+    {
+        $stmt = $pdo->prepare(
+            "INSERT INTO timetable_schedule_request_slots (request_id, day_of_week, start_hour, duration_hours)
+             VALUES (:id, :day, :start, :dur)"
+        );
+        foreach ($slots as $s) {
+            $stmt->execute(['id' => $id, 'day' => $s['day_of_week'], 'start' => $s['start_hour'], 'dur' => $s['duration_hours']]);
+        }
+    }
+
+    private const DAY_ORDER = ['mon' => 1, 'tue' => 2, 'wed' => 3, 'thu' => 4, 'fri' => 5];
+
+    /** "Mon 10:00–12:00". */
+    public static function slotLabel(array $s): string
+    {
+        return ucfirst($s['day_of_week']) . ' ' . sprintf('%d:00–%d:00', $s['start_hour'], $s['start_hour'] + $s['duration_hours']);
+    }
+
+    /**
+     * This person's requests in the current term, one row per slot
+     * (pending, approved and rejected; withdrawn ones are left out), with the
+     * decision: who decided (code and name), when, and the note.
+     * No published term -> none.
+     */
     public function getRequestsForStaff(string $staffCode): array
     {
-    $pdo = \app\core\Database::getConnection();
+        $termId = TermModel::current()['id'] ?? null;
+        if ($termId === null) {
+            return [];
+        }
 
-    // This person's requests in the current term (pending, approved and
-    // rejected; withdrawn ones are left out). No published term -> none.
-    $termId = TermModel::current()['id'] ?? null;
-    if ($termId === null) {
-        return [];
-    }
-
-    $stmt = $pdo->prepare("
-        SELECT 
-            r.course_code AS course_code,
-            r.id AS request_id,
-            r.status,
-            r.description,
-            r.for_how_many_weeks AS weeks,
-            s.day_of_week,
-            s.start_hour,
-            s.duration_hours
-        FROM timetable_schedule_requests r
-        JOIN timetable_schedule_request_slots s 
-            ON r.id = s.request_id
-        WHERE r.requester_code = :staff_code
-          AND r.term_id = :term_id
-          AND r.status <> 'cancelled'
-        ORDER BY s.day_of_week, s.start_hour
-    ");
-
-    $stmt->execute([
-        'staff_code' => $staffCode,
-        'term_id'    => $termId,
-    ]);
-
-    return $stmt->fetchAll(\PDO::FETCH_ASSOC);
-    }
-
-
-    public function session_request_update(array $data)
-    {
-    $pdo = Database::getConnection();
-
-    try {
-        // 1. Fetch the existing request so we can check it exists and who owns it
-        $checkStmt = $pdo->prepare(
-            "SELECT requester_code FROM timetable_schedule_requests WHERE id = :id"
+        $stmt = Database::getConnection()->prepare(
+            "SELECT r.id AS request_id, r.course_code, r.session_type, r.status, r.description,
+                    r.for_how_many_weeks AS weeks, r.decision_note, r.decided_by, d.name AS decided_by_name,
+                    r.decided_at, s.day_of_week, s.start_hour, s.duration_hours
+             FROM timetable_schedule_requests r
+             JOIN timetable_schedule_request_slots s ON s.request_id = r.id
+             LEFT JOIN staff d ON d.code = r.decided_by
+             WHERE r.requester_code = :staff_code AND r.term_id = :term_id AND r.status <> 'cancelled'
+             ORDER BY r.created_at, FIELD(s.day_of_week, 'mon', 'tue', 'wed', 'thu', 'fri'), s.start_hour"
         );
-        $checkStmt->execute(['id' => $data['request_id']]);
-        $existing = $checkStmt->fetch(\PDO::FETCH_ASSOC);
-
-        if (!$existing) {
-            return 'not_found';
-        }
-
-        // 2. Only the original requester may edit their own request.
-        //    (If timetable_officer should be able to edit anyone's request,
-        //    pass the caller's role into $data and bypass this check for that role.)
-        if ($existing['requester_code'] !== $data['requester_code']) {
-            return 'forbidden';
-        }
-
-        // 3. Build a partial UPDATE from only the fields that were actually sent
-        $fields = [];
-        $params = ['id' => $data['request_id']];
-
-        if ($data['for_how_many_weeks'] !== null) {
-            $fields[] = 'for_how_many_weeks = :for_how_many_weeks';
-            $params['for_how_many_weeks'] = $data['for_how_many_weeks'];
-        }
-
-        if ($data['description'] !== null) {
-            $fields[] = 'description = :description';
-            $params['description'] = $data['description'];
-        }
-
-        if (empty($fields)) {
-            // Nothing to update — treat as a no-op success
-            return true;
-        }
-
-        $sql = "UPDATE timetable_schedule_requests SET " . implode(', ', $fields) . " WHERE id = :id";
-        $stmt = $pdo->prepare($sql);
-        $stmt->execute($params);
-
-        return true;
-
-    } catch (\Exception $e) {
-        error_log("Failed to update schedule request: " . $e->getMessage());
-
-        return false;
-    }
-    }
-
-
-
-    
-    public function session_request_delete(array $data)
-    {
-    $pdo = Database::getConnection();
-
-    try {
-        // 1. Fetch the existing request so we can check it exists and who owns it
-        $checkStmt = $pdo->prepare(
-            "SELECT requester_code FROM timetable_schedule_requests WHERE id = :id"
-        );
-        $checkStmt->execute(['id' => $data['request_id']]);
-        $existing = $checkStmt->fetch(\PDO::FETCH_ASSOC);
-
-        if (!$existing) {
-            return 'not_found';
-        }
-
-        // 2. Only the original requester may delete their own request.
-        //    (If timetable_officer should be able to delete anyone's request,
-        //    pass the caller's role into $data and bypass this check for that role.)
-        if ($existing['requester_code'] !== $data['requester_code']) {
-            return 'forbidden';
-        }
-
-        // 3. Delete in a transaction: child slots first, then the parent request
-        $pdo->beginTransaction();
-
-        $slotStmt = $pdo->prepare(
-            "DELETE FROM timetable_schedule_request_slots WHERE request_id = :id"
-        );
-        $slotStmt->execute(['id' => $data['request_id']]);
-
-        $reqStmt = $pdo->prepare(
-            "DELETE FROM timetable_schedule_requests WHERE id = :id"
-        );
-        $reqStmt->execute(['id' => $data['request_id']]);
-
-        $pdo->commit();
-
-        return true;
-
-    } catch (\Exception $e) {
-        if ($pdo->inTransaction()) {
-            $pdo->rollBack();
-        }
-
-        error_log("Failed to delete schedule request: " . $e->getMessage());
-
-        return false;
-    }
+        $stmt->execute(['staff_code' => $staffCode, 'term_id' => $termId]);
+        return $stmt->fetchAll(PDO::FETCH_ASSOC);
     }
 
     /** True if a session starts in this room at this day/hour. */

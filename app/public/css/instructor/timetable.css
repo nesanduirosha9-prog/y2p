@@ -685,3 +685,19 @@
         gap: 8px 18px;
     }
 }
+/* Schedule requests (js/instructor/timetable.js) ------------------------- */
+/* A free cell the person can click to request that slot. */
+.tt-cell.tt-cell-requestable {
+    cursor: pointer;
+}
+.tt-cell.tt-cell-requestable:hover {
+    background: #e0f2fe;
+}
+/* A slot being picked in the open request panel (not sent yet). */
+.tt-block.requested-slot.draft-slot {
+    background-color: #e0f2fe;
+    border-style: dashed;
+}
+.tt-block.requested-slot.draft-slot .tt-block-title {
+    color: #075985;
+}

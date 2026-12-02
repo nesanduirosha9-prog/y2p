@@ -8,6 +8,7 @@ use app\models\CourseModel;
 use app\models\NotificationModel;
 use app\models\RoomModel;
 use app\models\TimetableSessionModel;
+use app\services\WorkloadNotifier;
 
 // TimetableController: the weekly schedule grid at /timetable.
 //
@@ -114,6 +115,7 @@ class TimetableController extends Controller
     $sessionModel = new TimetableSessionModel();
 
     $requests = []; // officers have none — only academic staff send schedule requests
+    $requestForm = null;
     if ($role === 'academic_staff') {
         // The person's own teaching (decided 2026-12-02): every session of
         // the courses they lecture, plus the sessions they attend as an
@@ -134,6 +136,16 @@ class TimetableController extends Controller
             }
         }
         $requests = $sessionModel->getRequestsForStaff($_SESSION['staff_code']);
+
+        // What the request panel offers: the courses they teach this term,
+        // the types, and the most weeks they may ask for.
+        if ($term !== null) {
+            $requestForm = [
+                'courses'   => $sessionModel->requestableCourses($me, $term),
+                'types'     => TimetableSessionModel::REQUEST_TYPES,
+                'weeksLeft' => TimetableSessionModel::requestWeeksLeft($term),
+            ];
+        }
 
         // Merge schedule requests into the standard sessions array
         // $requestedSessions = [];
@@ -165,7 +177,8 @@ class TimetableController extends Controller
             'year' => $year,
             'courses' => (new CourseModel())->forDeptSemYear($dept, $sem, $year),
             'sessions' => $sessions,
-            'requests' => $requests
+            'requests' => $requests,
+            'requestForm' => $requestForm,
         ];
 
     if ($role === 'timetable_officer') {
@@ -175,222 +188,100 @@ class TimetableController extends Controller
     return $this->render($copy['view'], $params);
     }
 
+    // ---- Schedule requests (JSON, js/instructor/timetable.js) --------------
+    // Academic staff only: they ask for extra weekly slots for a course they
+    // teach; the Coordinators decide in the Duties tab. The model checks
+    // everything and answers ['code' => …]; reply() sends it.
 
-
-
-    public function schedule(Request $request)
-    {
-        // Use PHP associative array syntax instead of JavaScript object syntax
-        $available = [
-            [
-                ['day_of_week' => 'wed', 'start_hour' => '8', 'duration_hours' => '1','available_weeks'=>'sem'],
-                ['day_of_week' => 'mon', 'start_hour' => '14', 'duration_hours' => '1','available_weeks'=>'sem']
-            ], 
-            [
-                ['day_of_week' => 'fri', 'start_hour' => '8', 'duration_hours' => '2','available_weeks'=>'3']
-            ]
-        ];
-
-        // Return the available data along with the success status
-        return json_encode([
-            'status' => 'success',
-            'available' => $available
-        ]);
-    }
-
+    /** POST /timetable/scheduleRequest {course_code, session_type, for_how_many_weeks, description, slots} */
     public function scheduleRequest(Request $request)
     {
-    // Check authorization
-    $denied = $this->requireRole('academic_staff', 'timetable_officer');
+        $term = $this->requestTerm();
+        if (isset($term['code'])) {
+            return $this->reply($term);
+        }
+        $me    = $_SESSION['staff_code'];
+        $model = new TimetableSessionModel();
 
-    if ($denied !== null) {
-        http_response_code(403);
+        $clean = $model->cleanScheduleRequest($request->getBody(), $me, $term);
+        if ($clean['code'] !== 200) {
+            return $this->reply($clean);
+        }
+        $saved = $model->session_request_create($clean, $me, $term);
 
-        return json_encode([
-            'status' => 'error',
-            'message' => 'Forbidden'
-        ]);
+        // After the commit: tell every Coordinator (they decide in the Duties tab).
+        if ($saved['code'] === 200) {
+            $line = $clean['course_code'] . ' · ' . TimetableSessionModel::REQUEST_TYPES[$clean['session_type']]
+                . ' · ' . implode(', ', array_map([TimetableSessionModel::class, 'slotLabel'], $clean['slots']))
+                . ' · ' . $clean['weeks'] . ' week' . ($clean['weeks'] === 1 ? '' : 's') . ' · from ' . $me;
+            foreach ($this->coordinators() as $code) {
+                WorkloadNotifier::queue($code, 'New schedule request', $line);
+            }
+            WorkloadNotifier::flush();
+        }
+        return $this->reply($saved);
     }
 
-    $body = $request->getBody();
-    $staffCode = $_SESSION['staff_code'] ?? null;
-
-    if (empty($body['slots']) || !is_array($body['slots'])) {
-        http_response_code(400);
-
-        return json_encode([
-            'status' => 'error',
-            'message' => 'No valid time slots provided'
-        ]);
-    }
-
-    // Package the parsed request body with the requester's staff code
-    $requestData = [
-        'requester_code'     => $staffCode,
-        'slots'              => $body['slots'],
-        'for_how_many_weeks' => (int) ($body['for_how_many_weeks'] ?? 1),
-        'description'        => $body['description'] ?? '',
-        'course_code'        => $body['course_code'] ?? '',
-    ];
-
-    // Instantiate the model where you placed session_request_create()
-    $sessionModel = new TimetableSessionModel();
-
-    $success = $sessionModel->session_request_create($requestData);
-
-    if ($success) {
-        return json_encode([
-            'status' => 'success'
-        ]);
-    }
-
-    http_response_code(500);
-
-    return json_encode([
-        'status' => 'error',
-        'message' => 'Failed to save schedule request'
-    ]);
-    }
-
-
+    /** POST /timetable/updateScheduleRequest {request_id, session_type, for_how_many_weeks, description, slots} */
     public function updateScheduleRequest(Request $request)
     {
-    // Check authorization
-    $denied = $this->requireRole('academic_staff', 'timetable_officer');
-
-    if ($denied !== null) {
-        http_response_code(403);
-
-        return json_encode([
-            'status' => 'error',
-            'message' => 'Forbidden'
-        ]);
+        $term = $this->requestTerm();
+        if (isset($term['code'])) {
+            return $this->reply($term);
+        }
+        $body = $request->getBody();
+        if (!self::isUuid($body['request_id'] ?? null)) {
+            return $this->reply(['code' => 400, 'message' => 'Invalid or missing request_id.']);
+        }
+        unset($body['course_code']);   // the course of a request never changes
+        return $this->reply((new TimetableSessionModel())
+            ->session_request_update($body['request_id'], $body, $_SESSION['staff_code'], $term));
     }
 
-    $body = $request->getBody();
-    $staffCode = $_SESSION['staff_code'] ?? null;
-
-    if (!self::isUuid($body['request_id'] ?? null)) {
-        http_response_code(400);
-
-        return json_encode([
-            'status' => 'error',
-            'message' => 'Invalid or missing request_id'
-        ]);
-    }
-
-    $updateData = [
-        'request_id'         => $body['request_id'],
-        'requester_code'     => $staffCode,
-        'for_how_many_weeks' => isset($body['for_how_many_weeks']) ? (int) $body['for_how_many_weeks'] : null,
-        'description'        => array_key_exists('description', $body) ? $body['description'] : null,
-    ];
-
-    // Instantiate the model
-    $sessionModel = new TimetableSessionModel();
-
-    $result = $sessionModel->session_request_update($updateData);
-
-    if ($result === 'not_found') {
-        http_response_code(404);
-
-        return json_encode([
-            'status' => 'error',
-            'message' => 'Schedule request not found'
-        ]);
-    }
-
-    if ($result === 'forbidden') {
-        http_response_code(403);
-
-        return json_encode([
-            'status' => 'error',
-            'message' => 'You are not allowed to update this request'
-        ]);
-    }
-
-    if ($result === true) {
-        return json_encode([
-            'status' => 'success'
-        ]);
-    }
-
-    http_response_code(500);
-
-    return json_encode([
-        'status' => 'error',
-        'message' => 'Failed to update schedule request'
-    ]);
-    }
-
-
-
+    /** POST /timetable/deleteScheduleRequest {request_id}: withdraws it (status 'cancelled', the row stays). */
     public function deleteScheduleRequest(Request $request)
     {
-    // Check authorization
-    $denied = $this->requireRole('academic_staff', 'timetable_officer');
-
-    if ($denied !== null) {
-        http_response_code(403);
-
-        return json_encode([
-            'status' => 'error',
-            'message' => 'Forbidden'
-        ]);
+        $term = $this->requestTerm();
+        if (isset($term['code'])) {
+            return $this->reply($term);
+        }
+        $body = $request->getBody();
+        if (!self::isUuid($body['request_id'] ?? null)) {
+            return $this->reply(['code' => 400, 'message' => 'Invalid or missing request_id.']);
+        }
+        return $this->reply((new TimetableSessionModel())
+            ->session_request_delete($body['request_id'], $_SESSION['staff_code'], $term));
     }
 
-    $body = $request->getBody();
-    $staffCode = $_SESSION['staff_code'] ?? null;
-
-    if (!self::isUuid($body['request_id'] ?? null)) {
-        http_response_code(400);
-
-        return json_encode([
-            'status' => 'error',
-            'message' => 'Invalid or missing request_id'
-        ]);
+    /**
+     * The guard all three share: academic staff only, and a published term
+     * to request in. The term, or a failure in the model's ['code' => …] shape.
+     */
+    private function requestTerm(): array
+    {
+        if ($this->requireRole('academic_staff') !== null) {
+            return ['code' => 403, 'message' => 'Only academic staff send schedule requests.'];
+        }
+        return \app\models\TermModel::current()
+            ?? ['code' => 409, 'message' => 'No term is published, so there is nothing to request slots in.'];
     }
 
-    $deleteData = [
-        'request_id'     => $body['request_id'],
-        'requester_code' => $staffCode,
-    ];
-
-    // Instantiate the model
-    $sessionModel = new TimetableSessionModel();
-
-    $result = $sessionModel->session_request_delete($deleteData);
-
-    if ($result === 'not_found') {
-        http_response_code(404);
-
-        return json_encode([
-            'status' => 'error',
-            'message' => 'Schedule request not found'
-        ]);
+    /** Sends a model result as JSON: {status: 'success', id?} or {status: 'error', message}. */
+    private function reply(array $result): string
+    {
+        http_response_code($result['code']);
+        if ($result['code'] === 200) {
+            return json_encode(['status' => 'success'] + (isset($result['id']) ? ['id' => $result['id']] : []));
+        }
+        return json_encode(['status' => 'error', 'message' => $result['message']]);
     }
 
-    if ($result === 'forbidden') {
-        http_response_code(403);
-
-        return json_encode([
-            'status' => 'error',
-            'message' => 'You are not allowed to delete this request'
-        ]);
-    }
-
-    if ($result === true) {
-        return json_encode([
-            'status' => 'success'
-        ]);
-    }
-
-    http_response_code(500);
-
-    return json_encode([
-        'status' => 'error',
-        'message' => 'Failed to delete schedule request'
-    ]);
+    /** The codes of every active Workload Coordinator (they get new requests). */
+    private function coordinators(): array
+    {
+        return \app\core\Database::getConnection()->query(
+            "SELECT code FROM staff WHERE position = 'coordinator' AND status = 'active'"
+        )->fetchAll(\PDO::FETCH_COLUMN);
     }
 
     /** True if $value looks like a UUID (schedule request ids, migration 050). */

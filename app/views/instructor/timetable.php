@@ -25,19 +25,32 @@ foreach ($sessions as $s) {
     }
 }
 
-// Group flat $requests rows into arrays of slots per request_id
-// e.g. requestGroups[0] = [ {mon 14:00}, {wed 8:00} ] for request_id 1
+// Group the flat $requests rows (one per slot) into one entry per request:
+//   [['request_id', 'course_code', 'session_type', 'status', 'description', 'weeks',
+//     'decided_by', 'decided_by_name', 'decided_at', 'decision_note',
+//     'slots' => [['day_of_week' => 'mon', 'start_hour' => 14, 'duration_hours' => 1], …]], …]
 $requestGroups = [];
 foreach ($requests as $rs) {
-    $requestGroups[$rs['request_id']][] = [
-        'course_code'      => $rs['course_code'],
-        'request_id'      => $rs['request_id'],
-        'status'           => $rs['status'],
-        'description'      => $rs['description'],
-        'day_of_week'      => $rs['day_of_week'],
-        'start_hour'       => $rs['start_hour'],
-        'duration_hours'   => $rs['duration_hours'],
-        'weeks'            => $rs['weeks']
+    $id = $rs['request_id'];
+    if (!isset($requestGroups[$id])) {
+        $requestGroups[$id] = [
+            'request_id'      => $id,
+            'course_code'     => $rs['course_code'],
+            'session_type'    => $rs['session_type'],
+            'status'          => $rs['status'],
+            'description'     => $rs['description'],
+            'weeks'           => (int) $rs['weeks'],
+            'decided_by'      => $rs['decided_by'],
+            'decided_by_name' => $rs['decided_by_name'],
+            'decided_at'      => $rs['decided_at'],
+            'decision_note'   => $rs['decision_note'],
+            'slots'           => [],
+        ];
+    }
+    $requestGroups[$id]['slots'][] = [
+        'day_of_week'    => $rs['day_of_week'],
+        'start_hour'     => (int) $rs['start_hour'],
+        'duration_hours' => (int) $rs['duration_hours'],
     ];
 }
 $requestGroups = array_values($requestGroups); // reindex to a plain numeric array
@@ -94,9 +107,9 @@ $requestGroups = array_values($requestGroups); // reindex to a plain numeric arr
                         </div>
                     <?php else: ?>
                         <div class="tt-cell <?= $isLunch ? 'tt-cell-lunch' : '' ?>"
-                             style="grid-column: <?= array_search($dayKey, array_keys($days)) + 2 ?>; grid-row: <?= $rowIndex + 2 ?>;">
-                           
-                        </div>
+                             style="grid-column: <?= array_search($dayKey, array_keys($days)) + 2 ?>; grid-row: <?= $rowIndex + 2 ?>;"
+                             data-day-of-week="<?= $dayKey ?>"
+                             data-start-hour="<?= $h ?>"></div>
                     <?php endif; ?>
                 <?php endforeach; ?>
             <?php endforeach; ?>
@@ -121,14 +134,15 @@ $requestGroups = array_values($requestGroups); // reindex to a plain numeric arr
     </div>
 </div>
 
+<!-- This person's schedule requests, and what the request panel offers
+     (null when no term is published: then no new requests). -->
 <script id="requestedSlotsData" type="application/json">
-<?= json_encode(
-        $requestGroups,
-        JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP
-    ) ?>
+<?= json_encode($requestGroups, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>
+</script>
+<script id="requestFormData" type="application/json">
+<?= json_encode($requestForm, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>
 </script>
 <?php require_once \app\core\Application::$ROOT_DIR . '/views/components/slot_request_panel.php'; ?>
-<?php require_once \app\core\Application::$ROOT_DIR . '/views/components/request_detail_panel.php'; ?>
 <?php require_once \app\core\Application::$ROOT_DIR . '/views/components/staff_request_popup.php'; ?>
 
 <script src="/js/instructor/timetable.js"></script>
