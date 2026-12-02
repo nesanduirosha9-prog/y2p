@@ -31,7 +31,7 @@ class CourseModel
         // 0x1F (unit separator) can't occur in a name, unlike ', '.
         $stmt = $pdo->prepare(
             "SELECT c.code, c.title,
-                    COALESCE(GROUP_CONCAT(s.name ORDER BY s.name SEPARATOR 0x1F), '') AS lecturers
+                    COALESCE(GROUP_CONCAT(s.name ORDER BY cs.is_lead DESC, s.name SEPARATOR 0x1F), '') AS lecturers
              FROM courses c
              LEFT JOIN course_staff cs ON cs.course_code = c.code AND cs.assignment_role = 'lecturer'
              LEFT JOIN staff s         ON s.code = cs.staff_code
@@ -164,20 +164,33 @@ class CourseModel
     /** Replace every course_staff row for one course. Runs inside the caller's transaction. */
     private function writeStaff(PDO $pdo, string $code, array $lecturers, array $instructors): void
     {
+        // The lead lecturer (is_lead, migration 063) stays the lead while they
+        // are still a lecturer; otherwise the first lecturer in the list is.
+        $stmt = $pdo->prepare(
+            "SELECT staff_code FROM course_staff WHERE course_code = :code AND is_lead = 1"
+        );
+        $stmt->execute(['code' => $code]);
+        $lead = $stmt->fetchColumn();
+        if (!in_array($lead, $lecturers, true)) {
+            $lead = $lecturers[0] ?? null;
+        }
+
         $pdo->prepare("DELETE FROM course_staff WHERE course_code = :code")->execute(['code' => $code]);
 
         $insert = $pdo->prepare(
-            "INSERT INTO course_staff (course_code, staff_code, assignment_role) VALUES (:course, :staff, :role)"
+            "INSERT INTO course_staff (course_code, staff_code, assignment_role, is_lead)
+             VALUES (:course, :staff, :role, :lead)"
         );
         foreach ($lecturers as $staffCode) {
-            $insert->execute(['course' => $code, 'staff' => $staffCode, 'role' => 'lecturer']);
+            $insert->execute(['course' => $code, 'staff' => $staffCode, 'role' => 'lecturer',
+                              'lead' => (int) ($staffCode === $lead)]);
         }
         foreach ($instructors as $staffCode) {
-            $insert->execute(['course' => $code, 'staff' => $staffCode, 'role' => 'instructor']);
+            $insert->execute(['course' => $code, 'staff' => $staffCode, 'role' => 'instructor', 'lead' => 0]);
         }
     }
 
-    /** course code => [staff codes], for a given course_staff.assignment_role. */
+    /** course code => [staff codes], for a given course_staff.assignment_role; the lead first. */
     private function linkCodes(string $assignmentRole): array
     {
         $pdo = Database::getConnection();
@@ -186,7 +199,7 @@ class CourseModel
              FROM course_staff cs
              JOIN staff s ON s.code = cs.staff_code
              WHERE cs.assignment_role = :role
-             ORDER BY s.code"
+             ORDER BY cs.is_lead DESC, s.code"
         );
         $stmt->execute(['role' => $assignmentRole]);
 

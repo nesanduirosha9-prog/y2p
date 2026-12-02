@@ -164,8 +164,9 @@ FROM (SELECT course_code, staff_code FROM course_support_staff WHERE term_id = @
       UNION ALL SELECT 'SCS2312', 'MAD') AS a
 JOIN courses c ON c.code = a.course_code
 LEFT JOIN course_support sup ON sup.term_id = @past AND sup.course_code = c.code
-LEFT JOIN staff l ON l.code = (SELECT MIN(cs.staff_code) FROM course_staff cs
-                               WHERE cs.course_code = c.code AND cs.assignment_role = 'lecturer')
+LEFT JOIN staff l ON l.code = (SELECT cs.staff_code FROM course_staff cs
+                               WHERE cs.course_code = c.code AND cs.assignment_role = 'lecturer'
+                               ORDER BY cs.is_lead DESC, cs.staff_code LIMIT 1)
 JOIN staff s ON s.code = a.staff_code;
 
 --    b. MAD taken off SCS2312 three weeks in.
@@ -174,8 +175,9 @@ INSERT INTO allocation_log (id, occurred_at, term_id, term_label, kind, event_da
 SELECT UUID(), '2025-12-08 10:15:00', @past, @label, 'course', '2025-12-08', 'MAD', 'removed', 'too many tasks this term',
        c.code, c.title, l.code, l.name, 'Tutorials', 'MKA'
 FROM courses c
-LEFT JOIN staff l ON l.code = (SELECT MIN(cs.staff_code) FROM course_staff cs
-                               WHERE cs.course_code = c.code AND cs.assignment_role = 'lecturer')
+LEFT JOIN staff l ON l.code = (SELECT cs.staff_code FROM course_staff cs
+                               WHERE cs.course_code = c.code AND cs.assignment_role = 'lecturer'
+                               ORDER BY cs.is_lead DESC, cs.staff_code LIMIT 1)
 WHERE c.code = 'SCS2312';
 
 --    c. One row per person on each of that term's duties (event_date = the duty's date).

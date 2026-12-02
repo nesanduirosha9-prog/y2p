@@ -622,7 +622,7 @@ class DutyRequestsController extends Controller
      * The lecturer a request for $course is in the name of:
      *   - the caller, if they are one of its lecturers;
      *   - else, if they are one of its instructors, the lecturer in charge
-     *     (its first lecturer by code);
+     *     (its lead lecturer, course_staff.is_lead);
      *   - else 403 (and 409 if the course has no lecturer to send it for).
      */
     private function requesterFor(Response $response, string $course): array
@@ -632,7 +632,8 @@ class DutyRequestsController extends Controller
 
         $stmt = $pdo->prepare(
             "SELECT s.code, s.name FROM course_staff cs JOIN staff s ON s.code = cs.staff_code
-             WHERE cs.course_code = :course AND cs.assignment_role = 'lecturer' ORDER BY s.code"
+             WHERE cs.course_code = :course AND cs.assignment_role = 'lecturer'
+             ORDER BY cs.is_lead DESC, s.code"
         );
         $stmt->execute(['course' => $course]);
         $lecturers = $stmt->fetchAll(PDO::FETCH_ASSOC);

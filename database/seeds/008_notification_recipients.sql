@@ -10,7 +10,7 @@ INSERT IGNORE INTO notification_recipients (notification_id, staff_code, is_read
     (@notif_lecturer_added,    'TMO', 0, NULL),
     (@notif_venue_conflict,    'TMO', 1, NOW() - INTERVAL 12 HOUR),
     (@notif_new_semester,      'TMO', 1, NOW() - INTERVAL 1 DAY),
-    (@notif_course_approved,   'TMO', 1, NOW() - INTERVAL 2 DAY),
+    (@notif_vacation,          'TMO', 1, NOW() - INTERVAL 5 MINUTE),
 
     (@notif_timetable_updated, 'TMF', 1, NOW() - INTERVAL 5 MINUTE),
     (@notif_venue_conflict,    'TMF', 0, NULL),

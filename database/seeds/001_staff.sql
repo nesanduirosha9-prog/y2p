@@ -15,7 +15,7 @@
 
 INSERT INTO staff (code, email, password, name, role, academic_rank, position, department, designation, office, extension, bio, availability_status) VALUES
     ('TMO', 'tmo@ucsc.cmb.ac.lk', '$2y$12$iJjxOJdiq1zMLR.irAdCBecoTHl5VxsGLko8Ye8wiPM5OFGoQaD6S', 'T. M. Officer', 'timetable_officer', NULL, NULL, NULL, 'Timetable Officer', NULL, NULL, NULL, 'available'),
-    ('TMF', 'tmf@ucsc.cmb.ac.lk', '$2y$12$iJjxOJdiq1zMLR.irAdCBecoTHl5VxsGLko8Ye8wiPM5OFGoQaD6S', 'Ms. Thilini Fernando', 'academic_staff', 'junior', NULL, 'Computer Science', 'Instructor', 'Room 204, Science Block B', '4512', 'Instructor supporting CS3401 and related lab sessions.', 'available'),
+    ('TMF', 'tmf@ucsc.cmb.ac.lk', '$2y$12$iJjxOJdiq1zMLR.irAdCBecoTHl5VxsGLko8Ye8wiPM5OFGoQaD6S', 'Ms. Thilini Fernando', 'academic_staff', 'junior', NULL, 'Computer Science', 'Instructor', 'Room 204, Science Block B', '4512', 'Instructor on the IS1210 Database Systems and SCS1312 Operating System Concepts practicals.', 'available'),
 
     ('DSC', 'dsc@ucsc.cmb.ac.lk', '$2y$12$iJjxOJdiq1zMLR.irAdCBecoTHl5VxsGLko8Ye8wiPM5OFGoQaD6S', 'Dr. S. Chandrasekara', 'academic_staff', 'senior', 'in_charge', 'Computer Science',     'Senior Lecturer', NULL, NULL, NULL, 'available'),
     ('PJO', 'pjo@ucsc.cmb.ac.lk', '$2y$12$iJjxOJdiq1zMLR.irAdCBecoTHl5VxsGLko8Ye8wiPM5OFGoQaD6S', 'Prof. J. Opanayake',   'academic_staff', 'senior', NULL,        'Information Systems',          'Senior Lecturer', NULL, NULL, NULL, 'available'),
@@ -47,4 +47,5 @@ ON DUPLICATE KEY UPDATE
     academic_rank = VALUES(academic_rank),
     position      = VALUES(position),
     department    = VALUES(department),
-    designation   = VALUES(designation);
+    designation   = VALUES(designation),
+    bio           = VALUES(bio);

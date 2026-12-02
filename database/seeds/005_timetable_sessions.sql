@@ -6,9 +6,8 @@
 -- Gr. 2) are separate sessions. P = practical, T = tutorial, L = lecture.
 -- A session shared by an IS course and its SCS twin is one row, under the
 -- IS code: the table's key (room, day, hour) can hold only one course.
--- managed_by_code is the course's lecturer (the demo account standing in
--- for the real one, seed 004): Part 2's staff timetable (/timetable) lists
--- a person's sessions by it, as the old sample seed had it.
+-- managed_by_code is the Timetable Officer who manages the time table (TMO,
+-- the EER's Manages): who teaches a session comes from course_staff (004).
 -- Re-runnable: clears the table first.
 
 DELETE FROM timetable_sessions;
@@ -16,138 +15,138 @@ DELETE FROM timetable_sessions;
 INSERT INTO timetable_sessions
     (room_code, day_of_week, start_hour, course_code, department, semester, year_of_study, duration_hours, session_type, managed_by_code)
 VALUES
-    ('LABA',   'mon',  8, 'SCS1312', 'cs', 2, 1, 2, 'practical', 'DSC'),   -- Gr. 2
-    ('LABB',   'mon',  8, 'SCS1312', 'cs', 2, 1, 2, 'practical', 'DSC'),   -- Gr. 2
-    ('LABC',   'mon',  8, 'SCS1312', 'cs', 2, 1, 2, 'practical', 'DSC'),   -- Gr. 2
-    ('LABD',   'mon',  8, 'SCS1312', 'cs', 2, 1, 2, 'practical', 'DSC'),   -- Gr. 2
-    ('LABE',   'mon',  8, 'SCS1312', 'cs', 2, 1, 2, 'practical', 'DSC'),   -- Gr. 2
-    ('S203',   'mon', 10, 'IS1210',  'is', 2, 1, 2, 'lecture',   'PJO'),
-    ('LABA',   'mon', 10, 'SCS1312', 'cs', 2, 1, 2, 'practical', 'DSC'),   -- Gr. 1
-    ('LABB',   'mon', 10, 'SCS1312', 'cs', 2, 1, 2, 'practical', 'DSC'),   -- Gr. 1
-    ('LABC',   'mon', 10, 'SCS1312', 'cs', 2, 1, 2, 'practical', 'DSC'),   -- Gr. 1
-    ('LABD',   'mon', 10, 'SCS1312', 'cs', 2, 1, 2, 'practical', 'DSC'),   -- Gr. 1
-    ('LABE',   'mon', 10, 'SCS1312', 'cs', 2, 1, 2, 'practical', 'DSC'),   -- Gr. 1
-    ('S203',   'mon', 13, 'IS1209',  'is', 2, 1, 2, 'lecture',   'DLO'),
-    ('LABA',   'mon', 13, 'SCS1310', 'cs', 2, 1, 2, 'practical', 'DAD'),   -- Gr. 2
-    ('LABB',   'mon', 13, 'SCS1310', 'cs', 2, 1, 2, 'practical', 'DAD'),   -- Gr. 2
-    ('LABC',   'mon', 13, 'SCS1310', 'cs', 2, 1, 2, 'practical', 'DAD'),   -- Gr. 2
-    ('LABA',   'mon', 15, 'SCS1308', 'cs', 2, 1, 2, 'practical', 'PRM'),   -- Gr. 1
-    ('LABB',   'mon', 15, 'SCS1308', 'cs', 2, 1, 2, 'practical', 'PRM'),   -- Gr. 1
-    ('LABC',   'mon', 15, 'SCS1308', 'cs', 2, 1, 2, 'practical', 'PRM'),   -- Gr. 1
-    ('S203',   'tue',  8, 'IS1212',  'is', 2, 1, 2, 'lecture',   'DFA'),
-    ('S104',   'tue',  8, 'SCS1308', 'cs', 2, 1, 2, 'lecture',   'PRM'),
-    ('S203',   'tue', 10, 'IS1214',  'is', 2, 1, 2, 'lecture',   'PDN'),
-    ('S104',   'tue', 10, 'SCS1308', 'cs', 2, 1, 2, 'lecture',   'PRM'),
-    ('LABA',   'tue', 13, 'SCS1311', 'cs', 2, 1, 2, 'practical', 'DEP'),   -- Gr. 2
-    ('LABB',   'tue', 13, 'SCS1311', 'cs', 2, 1, 2, 'practical', 'DEP'),   -- Gr. 2
-    ('LABC',   'tue', 13, 'SCS1311', 'cs', 2, 1, 2, 'practical', 'DEP'),   -- Gr. 2
-    ('LABD',   'tue', 13, 'SCS1311', 'cs', 2, 1, 2, 'practical', 'DEP'),   -- Gr. 2
-    ('LABE',   'tue', 13, 'SCS1311', 'cs', 2, 1, 2, 'practical', 'DEP'),   -- Gr. 2
-    ('S102',   'tue', 15, 'EXTENG',  'is', 2, 1, 2, 'lecture',   'PKA'),
-    ('LABA',   'tue', 15, 'SCS1308', 'cs', 2, 1, 2, 'practical', 'PRM'),   -- Gr. 2
-    ('LABB',   'tue', 15, 'SCS1308', 'cs', 2, 1, 2, 'practical', 'PRM'),   -- Gr. 2
-    ('LABC',   'tue', 15, 'SCS1308', 'cs', 2, 1, 2, 'practical', 'PRM'),   -- Gr. 2
-    ('S203',   'wed',  8, 'IS1212',  'is', 2, 1, 2, 'tutorial',  'DFA'),   -- Stat. Dep.
-    ('LABA',   'wed', 10, 'IS1211',  'is', 2, 1, 2, 'practical', 'DSC'),
-    ('LABB',   'wed', 10, 'IS1211',  'is', 2, 1, 2, 'practical', 'DSC'),
-    ('LABC',   'wed', 10, 'IS1211',  'is', 2, 1, 2, 'practical', 'DSC'),
-    ('LABD',   'wed', 10, 'IS1211',  'is', 2, 1, 2, 'practical', 'DSC'),
-    ('E401',   'wed', 10, 'SCS1311', 'cs', 2, 1, 2, 'lecture',   'DEP'),
-    ('S203',   'wed', 13, 'IS1208',  'is', 2, 1, 2, 'tutorial',  'DKA'),
-    ('LABA',   'wed', 13, 'SCS1309', 'cs', 2, 1, 2, 'practical', 'DLW'),   -- Gr. 1
-    ('LABB',   'wed', 13, 'SCS1309', 'cs', 2, 1, 2, 'practical', 'DLW'),   -- Gr. 1
-    ('LABC',   'wed', 13, 'SCS1309', 'cs', 2, 1, 2, 'practical', 'DLW'),   -- Gr. 1
-    ('S102',   'wed', 15, 'EXTENG',  'is', 2, 1, 2, 'lecture',   'PKA'),
-    ('LABA',   'wed', 15, 'SCS1311', 'cs', 2, 1, 2, 'practical', 'DEP'),   -- Gr. 1
-    ('LABB',   'wed', 15, 'SCS1311', 'cs', 2, 1, 2, 'practical', 'DEP'),   -- Gr. 1
-    ('LABC',   'wed', 15, 'SCS1311', 'cs', 2, 1, 2, 'practical', 'DEP'),   -- Gr. 1
-    ('LABA',   'thu',  8, 'IS1214',  'is', 2, 1, 2, 'practical', 'PDN'),
-    ('LABB',   'thu',  8, 'IS1214',  'is', 2, 1, 2, 'practical', 'PDN'),
-    ('LABC',   'thu',  8, 'IS1214',  'is', 2, 1, 2, 'practical', 'PDN'),
-    ('S104',   'thu',  8, 'SCS1312', 'cs', 2, 1, 2, 'lecture',   'DSC'),
-    ('S203',   'thu', 10, 'IS1208',  'is', 2, 1, 2, 'lecture',   'DKA'),
-    ('S104',   'thu', 10, 'SCS1310', 'cs', 2, 1, 2, 'lecture',   'DAD'),
-    ('AUD',    'thu', 13, 'EN1203',  'is', 2, 1, 2, 'lecture',   'PKA'),   -- with ENH1303
-    ('S104',   'fri',  8, 'IS1211',  'is', 2, 1, 2, 'lecture',   'DSC'),
-    ('LABA',   'fri',  8, 'SCS1310', 'cs', 2, 1, 2, 'practical', 'DAD'),   -- Gr. 1
-    ('LABB',   'fri',  8, 'SCS1310', 'cs', 2, 1, 2, 'practical', 'DAD'),   -- Gr. 1
-    ('LABC',   'fri',  8, 'SCS1310', 'cs', 2, 1, 2, 'practical', 'DAD'),   -- Gr. 1
-    ('S203',   'fri', 10, 'IS1213',  'is', 2, 1, 2, 'lecture',   'PJO'),
-    ('E401',   'fri', 10, 'SCS1309', 'cs', 2, 1, 2, 'lecture',   'DLW'),
-    ('LABA',   'fri', 13, 'IS1210',  'is', 2, 1, 2, 'practical', 'PJO'),
-    ('LABB',   'fri', 13, 'IS1210',  'is', 2, 1, 2, 'practical', 'PJO'),
-    ('LABC',   'fri', 13, 'IS1210',  'is', 2, 1, 2, 'practical', 'PJO'),
-    ('S104',   'fri', 13, 'SCS1309', 'cs', 2, 1, 2, 'lecture',   'DLW'),
-    ('LABA',   'fri', 15, 'SCS1309', 'cs', 2, 1, 2, 'practical', 'DLW'),   -- Gr. 2
-    ('LABB',   'fri', 15, 'SCS1309', 'cs', 2, 1, 2, 'practical', 'DLW'),   -- Gr. 2
-    ('LABC',   'fri', 15, 'SCS1309', 'cs', 2, 1, 2, 'practical', 'DLW'),   -- Gr. 2
-    ('E205',   'mon',  8, 'IS2212',  'is', 2, 2, 2, 'lecture',   'DFA'),
-    ('S104',   'mon',  8, 'SCS2314', 'cs', 2, 2, 2, 'lecture',   'PRM'),
-    ('E401',   'mon', 10, 'SCS2312', 'cs', 2, 2, 2, 'tutorial',  'PDN'),
-    ('S104',   'mon', 13, 'SCS2315', 'cs', 2, 2, 2, 'lecture',   'DAD'),
-    ('E401',   'tue',  8, 'IS2209',  'is', 2, 2, 2, 'lecture',   'DLW'),
-    ('W002',   'tue',  8, 'SCS2314', 'cs', 2, 2, 2, 'practical', 'PRM'),
-    ('LABA',   'tue',  8, 'SCS2314', 'cs', 2, 2, 2, 'practical', 'PRM'),
-    ('LABB',   'tue',  8, 'SCS2314', 'cs', 2, 2, 2, 'practical', 'PRM'),
-    ('LABC',   'tue',  8, 'SCS2314', 'cs', 2, 2, 2, 'practical', 'PRM'),
-    ('E205',   'tue', 10, 'SCS2311', 'cs', 2, 2, 2, 'lecture',   'DSC'),
-    ('E401',   'tue', 11, 'IS2209',  'is', 2, 2, 1, 'lecture',   'DLW'),
-    ('E205',   'tue', 13, 'IS2210',  'is', 2, 2, 2, 'lecture',   'DKA'),
-    ('E401',   'tue', 15, 'IS2201',  'is', 2, 2, 2, 'lecture',   'DAD'),   -- with SCS2301
-    ('S104',   'wed',  8, 'SCS2315', 'cs', 2, 2, 2, 'practical', 'DAD'),
-    ('S104',   'wed', 10, 'SCS2315', 'cs', 2, 2, 2, 'practical', 'DAD'),
-    ('S104',   'wed', 13, 'SCS2315', 'cs', 2, 2, 2, 'practical', 'DAD'),
-    ('S104',   'wed', 15, 'SCS2315', 'cs', 2, 2, 2, 'practical', 'DAD'),
-    ('AUD',    'thu',  8, 'EN2201',  'is', 2, 2, 2, 'lecture',   'PKA'),   -- with ENH2301
-    ('LABA',   'thu', 10, 'IS2209',  'is', 2, 2, 2, 'practical', 'DLW'),
-    ('LABB',   'thu', 10, 'IS2209',  'is', 2, 2, 2, 'practical', 'DLW'),
-    ('LABC',   'thu', 10, 'IS2209',  'is', 2, 2, 2, 'practical', 'DLW'),
-    ('E401',   'thu', 10, 'SCS2312', 'cs', 2, 2, 2, 'lecture',   'PDN'),
-    ('LABA',   'thu', 13, 'IS2211',  'is', 2, 2, 2, 'practical', 'DLO'),
-    ('LABB',   'thu', 13, 'IS2211',  'is', 2, 2, 2, 'practical', 'DLO'),
-    ('LABC',   'thu', 13, 'IS2211',  'is', 2, 2, 2, 'practical', 'DLO'),
-    ('E401',   'thu', 13, 'SCS2313', 'cs', 2, 2, 2, 'lecture',   'DEP'),
-    ('LABA',   'thu', 15, 'IS2210',  'is', 2, 2, 2, 'practical', 'DKA'),
-    ('LABB',   'thu', 15, 'IS2210',  'is', 2, 2, 2, 'practical', 'DKA'),
-    ('LABC',   'thu', 15, 'IS2210',  'is', 2, 2, 2, 'practical', 'DKA'),
-    ('E401',   'thu', 15, 'SCS2310', 'cs', 2, 2, 2, 'lecture',   'PDN'),
-    ('E205',   'fri',  8, 'IS2208',  'is', 2, 2, 2, 'lecture',   'DEP'),
-    ('E205',   'fri', 10, 'IS2211',  'is', 2, 2, 2, 'lecture',   'DLO'),
-    ('S104',   'fri', 10, 'SCS2312', 'cs', 2, 2, 2, 'lecture',   'PDN'),
-    ('S203',   'mon',  8, 'IS3215',  'is', 2, 3, 2, 'lecture',   'DLW'),   -- with SCS3316
-    ('S202',   'mon', 10, 'IS3217',  'is', 2, 3, 2, 'lecture',   'DLO'),
-    ('W001',   'mon', 10, 'SCS3315', 'cs', 2, 3, 2, 'lecture',   'PDN'),
-    ('S202',   'mon', 13, 'IS3214',  'is', 2, 3, 2, 'lecture',   'DLO'),   -- with SCS3317
-    ('S203',   'mon', 15, 'IS3216',  'is', 2, 3, 2, 'lecture',   'DKA'),
-    ('S104',   'mon', 15, 'SCS3313', 'cs', 2, 3, 2, 'practical', 'PRM'),
-    ('3YRLAB', 'mon', 17, 'IS3216',  'is', 2, 3, 2, 'practical', 'DKA'),
-    ('S202',   'tue',  8, 'IS3220',  'is', 2, 3, 2, 'lecture',   'PJO'),
-    ('E205',   'tue',  8, 'SCS3313', 'cs', 2, 3, 2, 'lecture',   'PRM'),
-    ('S202',   'tue', 10, 'IS3221',  'is', 2, 3, 2, 'lecture',   'DFA'),
-    ('W001',   'tue', 10, 'SCS3314', 'cs', 2, 3, 2, 'lecture',   'DLW'),
-    ('S104',   'tue', 13, 'EN3202',  'is', 2, 3, 2, 'lecture',   'PKA'),   -- with ENH3302
-    ('S104',   'tue', 15, 'IS3215',  'is', 2, 3, 2, 'practical', 'DLW'),   -- with SCS3316
-    ('S202',   'fri', 10, 'IS3219',  'is', 2, 3, 2, 'lecture',   'DLO'),
-    ('S203',   'fri', 13, 'IS3218',  'is', 2, 3, 2, 'lecture',   'DLO'),
-    ('3YRLAB', 'fri', 15, 'IS3218',  'is', 2, 3, 2, 'practical', 'DLO'),
-    ('4YRLAB', 'mon',  8, 'SCS4218', 'cs', 2, 4, 2, 'lecture',   'DSC'),
-    ('S102',   'mon', 10, 'IS4111',  'is', 2, 4, 2, 'lecture',   'DKA'),
-    ('S102',   'mon', 13, 'IS4117',  'is', 2, 4, 2, 'lecture',   'DEP'),   -- with SCS4226
-    ('W002',   'mon', 15, 'SCS4221', 'cs', 2, 4, 2, 'lecture',   'DSC'),
-    ('W001',   'tue',  8, 'IS4113',  'is', 2, 4, 2, 'lecture',   'PDN'),   -- with SCS4213
-    ('S102',   'tue', 10, 'IS4112',  'is', 2, 4, 2, 'lecture',   'PJO'),
-    ('W002',   'tue', 10, 'SCS4211', 'cs', 2, 4, 2, 'lecture',   'PDN'),
-    ('W001',   'tue', 13, 'IS4104',  'is', 2, 4, 2, 'lecture',   'DLO'),
-    ('S202',   'tue', 13, 'SCS4215', 'cs', 2, 4, 2, 'lecture',   'DKA'),
-    ('W001',   'tue', 15, 'IS4114',  'is', 2, 4, 2, 'lecture',   'DLO'),
-    ('S102',   'wed', 13, 'SCS4214', 'cs', 2, 4, 2, 'lecture',   'DEP'),
-    ('W001',   'wed', 14, 'IS4101',  'is', 2, 4, 2, 'tutorial',  'PRM'),
-    ('W001',   'thu',  8, 'IS4115',  'is', 2, 4, 2, 'lecture',   'DKA'),
-    ('W002',   'thu', 10, 'IS4119',  'is', 2, 4, 2, 'lecture',   'DAD'),   -- with SCS4225
-    ('W001',   'thu', 13, 'IS4116',  'is', 2, 4, 2, 'lecture',   'DLO'),
-    ('S202',   'thu', 13, 'SCS4221', 'cs', 2, 4, 2, 'lecture',   'DSC'),
-    ('W001',   'thu', 15, 'IS4116',  'is', 2, 4, 2, 'practical', 'DLO'),
-    ('S202',   'thu', 15, 'SCS4219', 'cs', 2, 4, 2, 'lecture',   'PDN'),
-    ('W001',   'fri', 10, 'IS4118',  'is', 2, 4, 2, 'lecture',   'PDN'),   -- with SCS4217
-    ('4YRLAB', 'fri', 10, 'IS4118',  'is', 2, 4, 2, 'lecture',   'PDN'),   -- with SCS4217
-    ('S202',   'fri', 13, 'SCS4222', 'cs', 2, 4, 2, 'lecture',   'PDN');
+    ('LABA',   'mon',  8, 'SCS1312', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 2
+    ('LABB',   'mon',  8, 'SCS1312', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 2
+    ('LABC',   'mon',  8, 'SCS1312', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 2
+    ('LABD',   'mon',  8, 'SCS1312', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 2
+    ('LABE',   'mon',  8, 'SCS1312', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 2
+    ('S203',   'mon', 10, 'IS1210',  'is', 2, 1, 2, 'lecture',   'TMO'),
+    ('LABA',   'mon', 10, 'SCS1312', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 1
+    ('LABB',   'mon', 10, 'SCS1312', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 1
+    ('LABC',   'mon', 10, 'SCS1312', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 1
+    ('LABD',   'mon', 10, 'SCS1312', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 1
+    ('LABE',   'mon', 10, 'SCS1312', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 1
+    ('S203',   'mon', 13, 'IS1209',  'is', 2, 1, 2, 'lecture',   'TMO'),
+    ('LABA',   'mon', 13, 'SCS1310', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 2
+    ('LABB',   'mon', 13, 'SCS1310', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 2
+    ('LABC',   'mon', 13, 'SCS1310', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 2
+    ('LABA',   'mon', 15, 'SCS1308', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 1
+    ('LABB',   'mon', 15, 'SCS1308', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 1
+    ('LABC',   'mon', 15, 'SCS1308', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 1
+    ('S203',   'tue',  8, 'IS1212',  'is', 2, 1, 2, 'lecture',   'TMO'),
+    ('S104',   'tue',  8, 'SCS1308', 'cs', 2, 1, 2, 'lecture',   'TMO'),
+    ('S203',   'tue', 10, 'IS1214',  'is', 2, 1, 2, 'lecture',   'TMO'),
+    ('S104',   'tue', 10, 'SCS1308', 'cs', 2, 1, 2, 'lecture',   'TMO'),
+    ('LABA',   'tue', 13, 'SCS1311', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 2
+    ('LABB',   'tue', 13, 'SCS1311', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 2
+    ('LABC',   'tue', 13, 'SCS1311', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 2
+    ('LABD',   'tue', 13, 'SCS1311', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 2
+    ('LABE',   'tue', 13, 'SCS1311', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 2
+    ('S102',   'tue', 15, 'EXTENG',  'is', 2, 1, 2, 'lecture',   'TMO'),
+    ('LABA',   'tue', 15, 'SCS1308', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 2
+    ('LABB',   'tue', 15, 'SCS1308', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 2
+    ('LABC',   'tue', 15, 'SCS1308', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 2
+    ('S203',   'wed',  8, 'IS1212',  'is', 2, 1, 2, 'tutorial',  'TMO'),   -- Stat. Dep.
+    ('LABA',   'wed', 10, 'IS1211',  'is', 2, 1, 2, 'practical', 'TMO'),
+    ('LABB',   'wed', 10, 'IS1211',  'is', 2, 1, 2, 'practical', 'TMO'),
+    ('LABC',   'wed', 10, 'IS1211',  'is', 2, 1, 2, 'practical', 'TMO'),
+    ('LABD',   'wed', 10, 'IS1211',  'is', 2, 1, 2, 'practical', 'TMO'),
+    ('E401',   'wed', 10, 'SCS1311', 'cs', 2, 1, 2, 'lecture',   'TMO'),
+    ('S203',   'wed', 13, 'IS1208',  'is', 2, 1, 2, 'tutorial',  'TMO'),
+    ('LABA',   'wed', 13, 'SCS1309', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 1
+    ('LABB',   'wed', 13, 'SCS1309', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 1
+    ('LABC',   'wed', 13, 'SCS1309', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 1
+    ('S102',   'wed', 15, 'EXTENG',  'is', 2, 1, 2, 'lecture',   'TMO'),
+    ('LABA',   'wed', 15, 'SCS1311', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 1
+    ('LABB',   'wed', 15, 'SCS1311', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 1
+    ('LABC',   'wed', 15, 'SCS1311', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 1
+    ('LABA',   'thu',  8, 'IS1214',  'is', 2, 1, 2, 'practical', 'TMO'),
+    ('LABB',   'thu',  8, 'IS1214',  'is', 2, 1, 2, 'practical', 'TMO'),
+    ('LABC',   'thu',  8, 'IS1214',  'is', 2, 1, 2, 'practical', 'TMO'),
+    ('S104',   'thu',  8, 'SCS1312', 'cs', 2, 1, 2, 'lecture',   'TMO'),
+    ('S203',   'thu', 10, 'IS1208',  'is', 2, 1, 2, 'lecture',   'TMO'),
+    ('S104',   'thu', 10, 'SCS1310', 'cs', 2, 1, 2, 'lecture',   'TMO'),
+    ('AUD',    'thu', 13, 'EN1203',  'is', 2, 1, 2, 'lecture',   'TMO'),   -- with ENH1303
+    ('S104',   'fri',  8, 'IS1211',  'is', 2, 1, 2, 'lecture',   'TMO'),
+    ('LABA',   'fri',  8, 'SCS1310', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 1
+    ('LABB',   'fri',  8, 'SCS1310', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 1
+    ('LABC',   'fri',  8, 'SCS1310', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 1
+    ('S203',   'fri', 10, 'IS1213',  'is', 2, 1, 2, 'lecture',   'TMO'),
+    ('E401',   'fri', 10, 'SCS1309', 'cs', 2, 1, 2, 'lecture',   'TMO'),
+    ('LABA',   'fri', 13, 'IS1210',  'is', 2, 1, 2, 'practical', 'TMO'),
+    ('LABB',   'fri', 13, 'IS1210',  'is', 2, 1, 2, 'practical', 'TMO'),
+    ('LABC',   'fri', 13, 'IS1210',  'is', 2, 1, 2, 'practical', 'TMO'),
+    ('S104',   'fri', 13, 'SCS1309', 'cs', 2, 1, 2, 'lecture',   'TMO'),
+    ('LABA',   'fri', 15, 'SCS1309', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 2
+    ('LABB',   'fri', 15, 'SCS1309', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 2
+    ('LABC',   'fri', 15, 'SCS1309', 'cs', 2, 1, 2, 'practical', 'TMO'),   -- Gr. 2
+    ('E205',   'mon',  8, 'IS2212',  'is', 2, 2, 2, 'lecture',   'TMO'),
+    ('S104',   'mon',  8, 'SCS2314', 'cs', 2, 2, 2, 'lecture',   'TMO'),
+    ('E401',   'mon', 10, 'SCS2312', 'cs', 2, 2, 2, 'tutorial',  'TMO'),
+    ('S104',   'mon', 13, 'SCS2315', 'cs', 2, 2, 2, 'lecture',   'TMO'),
+    ('E401',   'tue',  8, 'IS2209',  'is', 2, 2, 2, 'lecture',   'TMO'),
+    ('W002',   'tue',  8, 'SCS2314', 'cs', 2, 2, 2, 'practical', 'TMO'),
+    ('LABA',   'tue',  8, 'SCS2314', 'cs', 2, 2, 2, 'practical', 'TMO'),
+    ('LABB',   'tue',  8, 'SCS2314', 'cs', 2, 2, 2, 'practical', 'TMO'),
+    ('LABC',   'tue',  8, 'SCS2314', 'cs', 2, 2, 2, 'practical', 'TMO'),
+    ('E205',   'tue', 10, 'SCS2311', 'cs', 2, 2, 2, 'lecture',   'TMO'),
+    ('E401',   'tue', 11, 'IS2209',  'is', 2, 2, 1, 'lecture',   'TMO'),
+    ('E205',   'tue', 13, 'IS2210',  'is', 2, 2, 2, 'lecture',   'TMO'),
+    ('E401',   'tue', 15, 'IS2201',  'is', 2, 2, 2, 'lecture',   'TMO'),   -- with SCS2301
+    ('S104',   'wed',  8, 'SCS2315', 'cs', 2, 2, 2, 'practical', 'TMO'),
+    ('S104',   'wed', 10, 'SCS2315', 'cs', 2, 2, 2, 'practical', 'TMO'),
+    ('S104',   'wed', 13, 'SCS2315', 'cs', 2, 2, 2, 'practical', 'TMO'),
+    ('S104',   'wed', 15, 'SCS2315', 'cs', 2, 2, 2, 'practical', 'TMO'),
+    ('AUD',    'thu',  8, 'EN2201',  'is', 2, 2, 2, 'lecture',   'TMO'),   -- with ENH2301
+    ('LABA',   'thu', 10, 'IS2209',  'is', 2, 2, 2, 'practical', 'TMO'),
+    ('LABB',   'thu', 10, 'IS2209',  'is', 2, 2, 2, 'practical', 'TMO'),
+    ('LABC',   'thu', 10, 'IS2209',  'is', 2, 2, 2, 'practical', 'TMO'),
+    ('E401',   'thu', 10, 'SCS2312', 'cs', 2, 2, 2, 'lecture',   'TMO'),
+    ('LABA',   'thu', 13, 'IS2211',  'is', 2, 2, 2, 'practical', 'TMO'),
+    ('LABB',   'thu', 13, 'IS2211',  'is', 2, 2, 2, 'practical', 'TMO'),
+    ('LABC',   'thu', 13, 'IS2211',  'is', 2, 2, 2, 'practical', 'TMO'),
+    ('E401',   'thu', 13, 'SCS2313', 'cs', 2, 2, 2, 'lecture',   'TMO'),
+    ('LABA',   'thu', 15, 'IS2210',  'is', 2, 2, 2, 'practical', 'TMO'),
+    ('LABB',   'thu', 15, 'IS2210',  'is', 2, 2, 2, 'practical', 'TMO'),
+    ('LABC',   'thu', 15, 'IS2210',  'is', 2, 2, 2, 'practical', 'TMO'),
+    ('E401',   'thu', 15, 'SCS2310', 'cs', 2, 2, 2, 'lecture',   'TMO'),
+    ('E205',   'fri',  8, 'IS2208',  'is', 2, 2, 2, 'lecture',   'TMO'),
+    ('E205',   'fri', 10, 'IS2211',  'is', 2, 2, 2, 'lecture',   'TMO'),
+    ('S104',   'fri', 10, 'SCS2312', 'cs', 2, 2, 2, 'lecture',   'TMO'),
+    ('S203',   'mon',  8, 'IS3215',  'is', 2, 3, 2, 'lecture',   'TMO'),   -- with SCS3316
+    ('S202',   'mon', 10, 'IS3217',  'is', 2, 3, 2, 'lecture',   'TMO'),
+    ('W001',   'mon', 10, 'SCS3315', 'cs', 2, 3, 2, 'lecture',   'TMO'),
+    ('S202',   'mon', 13, 'IS3214',  'is', 2, 3, 2, 'lecture',   'TMO'),   -- with SCS3317
+    ('S203',   'mon', 15, 'IS3216',  'is', 2, 3, 2, 'lecture',   'TMO'),
+    ('S104',   'mon', 15, 'SCS3313', 'cs', 2, 3, 2, 'practical', 'TMO'),
+    ('3YRLAB', 'mon', 17, 'IS3216',  'is', 2, 3, 2, 'practical', 'TMO'),
+    ('S202',   'tue',  8, 'IS3220',  'is', 2, 3, 2, 'lecture',   'TMO'),
+    ('E205',   'tue',  8, 'SCS3313', 'cs', 2, 3, 2, 'lecture',   'TMO'),
+    ('S202',   'tue', 10, 'IS3221',  'is', 2, 3, 2, 'lecture',   'TMO'),
+    ('W001',   'tue', 10, 'SCS3314', 'cs', 2, 3, 2, 'lecture',   'TMO'),
+    ('S104',   'tue', 13, 'EN3202',  'is', 2, 3, 2, 'lecture',   'TMO'),   -- with ENH3302
+    ('S104',   'tue', 15, 'IS3215',  'is', 2, 3, 2, 'practical', 'TMO'),   -- with SCS3316
+    ('S202',   'fri', 10, 'IS3219',  'is', 2, 3, 2, 'lecture',   'TMO'),
+    ('S203',   'fri', 13, 'IS3218',  'is', 2, 3, 2, 'lecture',   'TMO'),
+    ('3YRLAB', 'fri', 15, 'IS3218',  'is', 2, 3, 2, 'practical', 'TMO'),
+    ('4YRLAB', 'mon',  8, 'SCS4218', 'cs', 2, 4, 2, 'lecture',   'TMO'),
+    ('S102',   'mon', 10, 'IS4111',  'is', 2, 4, 2, 'lecture',   'TMO'),
+    ('S102',   'mon', 13, 'IS4117',  'is', 2, 4, 2, 'lecture',   'TMO'),   -- with SCS4226
+    ('W002',   'mon', 15, 'SCS4221', 'cs', 2, 4, 2, 'lecture',   'TMO'),
+    ('W001',   'tue',  8, 'IS4113',  'is', 2, 4, 2, 'lecture',   'TMO'),   -- with SCS4213
+    ('S102',   'tue', 10, 'IS4112',  'is', 2, 4, 2, 'lecture',   'TMO'),
+    ('W002',   'tue', 10, 'SCS4211', 'cs', 2, 4, 2, 'lecture',   'TMO'),
+    ('W001',   'tue', 13, 'IS4104',  'is', 2, 4, 2, 'lecture',   'TMO'),
+    ('S202',   'tue', 13, 'SCS4215', 'cs', 2, 4, 2, 'lecture',   'TMO'),
+    ('W001',   'tue', 15, 'IS4114',  'is', 2, 4, 2, 'lecture',   'TMO'),
+    ('S102',   'wed', 13, 'SCS4214', 'cs', 2, 4, 2, 'lecture',   'TMO'),
+    ('W001',   'wed', 14, 'IS4101',  'is', 2, 4, 2, 'tutorial',  'TMO'),
+    ('W001',   'thu',  8, 'IS4115',  'is', 2, 4, 2, 'lecture',   'TMO'),
+    ('W002',   'thu', 10, 'IS4119',  'is', 2, 4, 2, 'lecture',   'TMO'),   -- with SCS4225
+    ('W001',   'thu', 13, 'IS4116',  'is', 2, 4, 2, 'lecture',   'TMO'),
+    ('S202',   'thu', 13, 'SCS4221', 'cs', 2, 4, 2, 'lecture',   'TMO'),
+    ('W001',   'thu', 15, 'IS4116',  'is', 2, 4, 2, 'practical', 'TMO'),
+    ('S202',   'thu', 15, 'SCS4219', 'cs', 2, 4, 2, 'lecture',   'TMO'),
+    ('W001',   'fri', 10, 'IS4118',  'is', 2, 4, 2, 'lecture',   'TMO'),   -- with SCS4217
+    ('4YRLAB', 'fri', 10, 'IS4118',  'is', 2, 4, 2, 'lecture',   'TMO'),   -- with SCS4217
+    ('S202',   'fri', 13, 'SCS4222', 'cs', 2, 4, 2, 'lecture',   'TMO');

@@ -114,7 +114,7 @@ class CourseWorkloadModel
     /**
      * Every matrix row of term $term (a TermModel term), one per course:
      *   ['code' => 'CS2201', 'name' => 'Data Structures & Algorithms', 'year' => 2, 'program' => 'CS',
-     *    'lecturer' => 'PRM', 'lecturer_name' => 'Prof. R. Munasinghe',      the first lecturer
+     *    'lecturer' => 'PRM', 'lecturer_name' => 'Prof. R. Munasinghe',      the lead lecturer
      *    'lecturers' => ['PRM'],                                              all of them ("A/B")
      *    'type' => 'practicals', 'type_is_default' => true,                   null = Not set
      *    'lecture_hours' => 2.0, 'lecture_hours_is_default' => true,          per week
@@ -182,8 +182,9 @@ class CourseWorkloadModel
         }
         $courseRows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-        // 2. The lecturers in charge, from course_staff, in code order. Every
-        //    course's (a short list); step 4 picks the ones it needs.
+        // 2. The lecturers in charge, from course_staff: the lead first
+        //    (is_lead, migration 063), then by code. Every course's (a short
+        //    list); step 4 picks the ones it needs.
         //    (course_staff has no term yet, so an archived term shows today's
         //    lecturers until Part 2 makes it per term.)
         $lecturers = [];   // course code => [['code' => 'HND', 'name' => …], …]
@@ -192,7 +193,7 @@ class CourseWorkloadModel
              FROM course_staff cs
              JOIN staff s ON s.code = cs.staff_code
              WHERE cs.assignment_role = 'lecturer'
-             ORDER BY cs.course_code, s.code"
+             ORDER BY cs.course_code, cs.is_lead DESC, s.code"
         )->fetchAll(PDO::FETCH_ASSOC);
         foreach ($rows as $r) {
             $lecturers[$r['course_code']][] = ['code' => $r['code'], 'name' => $r['name']];
@@ -436,7 +437,8 @@ class CourseWorkloadModel
 
         $stmt = $pdo->prepare(
             "SELECT cs.course_code, s.code, s.name FROM course_staff cs JOIN staff s ON s.code = cs.staff_code
-             WHERE cs.assignment_role = 'lecturer' AND cs.course_code IN ($in) ORDER BY s.code"
+             WHERE cs.assignment_role = 'lecturer' AND cs.course_code IN ($in)
+             ORDER BY cs.is_lead DESC, s.code"
         );
         $stmt->execute($params);
         $lecturers = [];

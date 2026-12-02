@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes seeds 002 (rooms), 003 (courses), 004 (course_staff) and 005
+"""Writes seeds 002 (rooms), 003 (courses), 004 (lecturers, course_staff) and 005
 (timetable_sessions) from the UCSC undergraduate time table, Semester 2,
 issued 2026-10-22 ("UG Time Table_2nd Sem_2026.pdf").
 
@@ -116,22 +116,51 @@ COURSES = {
 }
 CROSS = {'IS4117': 'CS4111', 'IS4118': 'CS4117', 'SCS4215': 'CS4115', 'SCS4219': 'CS4109', 'SCS4222': 'CS4125'}
 
-# The real lecturers have no accounts yet (decided 2026-11-30):
-# each course's FIRST printed lecturer is stood in for by one of the demo
-# senior accounts, so lecturer features (duty requests, course pages) work.
-STAND_IN = {
-    'CIK': 'DSC', 'TNK': 'DSC', 'KPH': 'DSC',
-    'DKF': 'PRM', 'DKA': 'PRM', 'TLV': 'PRM',
-    'JSG': 'DLW', 'YSR': 'DLW', 'CLI': 'DLW',
-    'LNC': 'DAD', 'NHP': 'DAD', 'HBE': 'DAD',
-    'GSR': 'DEP', 'KGG': 'DEP', 'GPS': 'DEP',
-    'MIE': 'PDN', 'ASA': 'PDN', 'MKS': 'PDN',
-    'CRW': 'DKA', 'KTK': 'DKA', 'SMG': 'DKA', 'MAS': 'DKA',
-    'DGS': 'DLO', 'RND': 'DLO', 'TAW': 'DLO', 'DSR': 'DLO',
-    'ENO': 'PJO', 'PDL': 'PJO', 'SSP': 'PJO',
-    'NPK': 'DFA', 'KMT': 'DFA', 'RNR': 'DFA',
-    'SDA': 'PKA', 'HSJ': 'PKA', 'LKS': 'PKA',
+# --- lecturers --------------------------------------------------------------
+# Every lecturer code printed on the time table gets an account (decided
+# 2026-12-02, replacing the 2026-11-30 stand-ins). The codes are real; the
+# names are made up (Sinhala-style), because the seeds attach leave, duties
+# and requests to these accounts. As in the real codes, the code's letters
+# are the initials and the last one is the surname's (KPH = K. P. H...);
+# no surname is the real lecturer's. All are senior (lecturers): junior is the
+# instructor pool. DKA and AMD already exist in seed 001 (AMD is the junior
+# Coordinator), so 004 leaves those two rows as they are.
+# Not people, so no account and no course_staff row: GUEST (guest lecturer),
+# STAT9 (the Statistics department).
+NOT_STAFF = {'GUEST', 'STAT9'}
+IN_SEED_001 = {'DKA', 'AMD'}
+LECTURERS = {
+    'AAD':  'Ms. A. A. Dharmadasa',     'ASA':  'Dr. A. S. Abeyratne',
+    'CIK':  'Dr. C. I. Kariyawasam',    'CLI':  'Ms. C. L. Ilangakoon',
+    'CRC':  'Dr. C. R. Chandrasiri',    'CRW':  'Dr. C. R. Wanigasekara',
+    'DGS':  'Dr. D. G. Samarawickrama', 'DKF':  'Dr. D. K. Fransz',
+    'DSR':  'Dr. D. S. Ratnayake',      'ENO':  'Dr. E. N. Opatha',
+    'GPS':  'Mr. G. P. Senanayake',     'GSR':  'Ms. G. S. Ranaweera',
+    'HBE':  'Dr. H. B. Edirisinghe',    'HSJ':  'Ms. H. S. Jayawardena',
+    'JSG':  'Prof. J. S. Gamlath',      'KGG':  'Dr. K. G. Gunasekara',
+    'KMT':  'Mr. K. M. Tennakoon',      'KPH':  'Prof. K. P. Hettige',
+    'KTK':  'Dr. K. T. Kulatunga',      'LKS':  'Ms. L. K. Somaratne',
+    'LNC':  'Dr. L. N. Cooray',         'MAS':  'Ms. M. A. Siriwardena',
+    'MIE':  'Dr. M. I. Edirisuriya',    'MKS':  'Dr. M. K. Samaraweera',
+    'NHP':  'Mr. N. H. Premaratne',     'NNE':  'Dr. N. N. Embuldeniya',
+    'NPK':  'Ms. N. P. Kodituwakku',    'PDL':  'Mr. P. D. Lokuge',
+    'PDW':  'Mr. P. D. Wickremaratne',  'RND':  'Dr. R. N. Dodangoda',
+    'RNR':  'Dr. R. N. Ranawaka',       'RSM':  'Mr. R. S. Mahanama',
+    'SDA':  'Ms. S. D. Amarasekara',    'SMG':  'Ms. S. M. Gunaratne',
+    'SSP':  'Dr. S. S. Peiris',         'TAW':  'Dr. T. A. Walpola',
+    'TLV':  'Dr. T. L. Vithanage',      'TNB':  'Dr. T. N. Batagoda',
+    'TNK':  'Prof. T. N. Karunaratne',  'VHS':  'Ms. V. H. Senaratne',
+    'VL01': 'Mr. V. Lokuhetti',         'WVW':  'Dr. W. V. Wijeratne',
+    'YSR':  'Dr. Y. S. Rodrigo',
 }
+# The demo password ("Password123!"), as in seed 001.
+DEMO_HASH = '$2y$12$iJjxOJdiq1zMLR.irAdCBecoTHl5VxsGLko8Ye8wiPM5OFGoQaD6S'
+
+
+def printed(code):
+    """The course's lecturer codes as printed, in order, people only."""
+    return [x.strip() for x in COURSES[code][3].split(',') if x.strip() not in NOT_STAFF]
+
 
 # --- sessions ---------------------------------------------------------------
 # (code, day, start, hours, type, rooms, group note)
@@ -319,30 +348,32 @@ def main():
                 "    department    = VALUES(department),\n    year_of_study = VALUES(year_of_study),\n"
                 "    semester      = VALUES(semester);\n")
 
-    # 004 course_staff (lecturers only: instructors come from the Workload matrix, seed 041)
+    # 004 lecturer accounts + course_staff (instructors come from the Workload matrix, seed 041)
     with open(os.path.join(SEEDS, '004_course_staff.sql'), 'w') as f:
-        f.write("-- 004_course_staff.sql — each course's lecturer.\n" + head +
-                "-- The real lecturers have no accounts yet, so each course's first printed\n"
-                "-- lecturer is stood in for by a demo senior account (the comment on each\n"
-                "-- row keeps the lecturers as printed, for when the real accounts exist).\n"
+        f.write("-- 004_course_staff.sql — the lecturers' accounts and each course's lecturers.\n" + head +
+                "-- Every lecturer code printed on the time table is an account: the codes are\n"
+                "-- real, the names made up. DKA and AMD come from seed 001 and are not touched.\n"
+                "-- GUEST (guest lecturer) and STAT9 (Statistics dept.) are not people: no row.\n"
+                "-- Every printed lecturer of a course is a lecturer row, in printed order;\n"
+                "-- the first printed is the lead (is_lead = 1, migration 063).\n"
                 "-- Instructor rows come from the Workload matrix (seed 041).\n"
-                "-- Re-runnable: the lecturer rows of these courses are replaced (a stand-in\n"
-                "-- changed here, or an older seed's lecturer, would otherwise stay as a\n"
-                "-- second lecturer). Other courses' rows are not touched.\n"
-                "DELETE FROM course_staff WHERE assignment_role = 'lecturer' AND course_code IN (\n"
+                "-- Re-runnable: accounts are upserted (name only, so a changed rank or\n"
+                "-- password is kept); the lecturer rows of these courses are replaced.\n"
+                "-- Other courses' rows are not touched.\n\n"
+                "INSERT INTO staff (code, email, password, name, role, academic_rank) VALUES\n")
+        rows = ["    (%-7s %-27s %s, %-26s 'academic_staff', 'senior')" % (
+                    q(c) + ',', q(c.lower() + '@ucsc.cmb.ac.lk') + ',', q(DEMO_HASH), q(n) + ',')
+                for c, n in sorted(LECTURERS.items())]
+        f.write(',\n'.join(rows))
+        f.write("\nON DUPLICATE KEY UPDATE\n    name = VALUES(name);\n\n")
+        f.write("DELETE FROM course_staff WHERE assignment_role = 'lecturer' AND course_code IN (\n"
                 + ',\n'.join('    ' + ', '.join(q(c) for c in list(COURSES)[i:i + 10]) for i in range(0, len(COURSES), 10)) + ");\n\n"
-                "INSERT IGNORE INTO course_staff (course_code, staff_code, assignment_role)\n"
-                "SELECT v.course, v.staff, 'lecturer' FROM (\n")
+                "INSERT INTO course_staff (course_code, staff_code, assignment_role, is_lead) VALUES\n")
         rows = []
-        for i, (code, (_, _, _, real)) in enumerate(COURSES.items()):
-            lead = real.split(',')[0].strip()
-            stand = STAND_IN[lead]
-            if i == 0:
-                rows.append("              SELECT %-10s AS course, %s AS staff   -- printed: %s" % (q(code), q(stand), real))
-            else:
-                rows.append("    UNION ALL SELECT %-10s %s                -- printed: %s" % (q(code) + ',', q(stand), real))
-        f.write('\n'.join(rows))
-        f.write("\n) AS v\nJOIN courses c ON c.code = v.course\nJOIN staff   s ON s.code = v.staff;\n")
+        for code in COURSES:
+            for i, who in enumerate(printed(code)):
+                rows.append("    (%-10s %-7s 'lecturer', %d)" % (q(code) + ',', q(who) + ',', i == 0))
+        f.write(',\n'.join(rows) + ';\n')
 
     # 005 sessions
     with open(os.path.join(SEEDS, '005_timetable_sessions.sql'), 'w') as f:
@@ -352,20 +383,18 @@ def main():
                 "-- Gr. 2) are separate sessions. P = practical, T = tutorial, L = lecture.\n"
                 "-- A session shared by an IS course and its SCS twin is one row, under the\n"
                 "-- IS code: the table's key (room, day, hour) can hold only one course.\n"
-                "-- managed_by_code is the course's lecturer (the demo account standing in\n"
-                "-- for the real one, seed 004): Part 2's staff timetable (/timetable) lists\n"
-                "-- a person's sessions by it, as the old sample seed had it.\n"
+                "-- managed_by_code is the Timetable Officer who manages the time table (TMO,\n"
+                "-- the EER's Manages): who teaches a session comes from course_staff (004).\n"
                 "-- Re-runnable: clears the table first.\n\n"
                 "DELETE FROM timetable_sessions;\n\n"
                 "INSERT INTO timetable_sessions\n"
                 "    (room_code, day_of_week, start_hour, course_code, department, semester, year_of_study, duration_hours, session_type, managed_by_code)\nVALUES\n")
-        lead = lambda c: STAND_IN[COURSES[c][3].split(',')[0].strip()]
         rows = []
         for code, day, start, hours, typ, rms, note in S:
             _, dept, year, _ = COURSES[code]
             for r in rms:
                 line = "    (%-9s %s, %2d, %-10s %s, 2, %d, %d, %-12s %s)" % (
-                    q(r) + ',', q(day), start, q(code) + ',', q(dept), year, hours, q(typ) + ',', q(lead(code)))
+                    q(r) + ',', q(day), start, q(code) + ',', q(dept), year, hours, q(typ) + ',', q('TMO'))
                 rows.append((line, note))
         out = []
         for i, (line, note) in enumerate(rows):
@@ -374,7 +403,10 @@ def main():
         f.write('\n'.join(out) + '\n')
 
     os.remove(os.path.join(SEEDS, '016_timtable_sessions.sql')) if os.path.exists(os.path.join(SEEDS, '016_timtable_sessions.sql')) else None
-    print('%d rooms, %d courses (%d with sessions), %d session rows' % (len(ROOMS), len(COURSES), len(with_sessions), len(rows)))
+    staff = {x for c in COURSES for x in printed(c)}
+    assert staff == set(LECTURERS) | IN_SEED_001, staff ^ (set(LECTURERS) | IN_SEED_001)
+    assert len(set(LECTURERS.values())) == len(LECTURERS), 'duplicate name'
+    print('%d lecturers (%d new accounts), %d rooms, %d courses (%d with sessions), %d session rows' % (len(staff), len(LECTURERS), len(ROOMS), len(COURSES), len(with_sessions), len(rows)))
 
 
 main()

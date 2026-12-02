@@ -11,8 +11,8 @@
 -- Groups 1 and 2 copy course names, lecturer names, titles and hours out of
 -- the live tables, the same snapshot the application writes. Group 3 has
 -- them typed in, because there is no live row to copy from. "Lecturer" means:
--- for a course row, the course's lecturer in course_staff (the lowest code if
--- it has two); for a duty row, the lecturer who requested the duty.
+-- for a course row, the course's lead lecturer in course_staff (is_lead);
+-- for a duty row, the lecturer who requested the duty.
 --
 -- 2026-10-05 is the start of Semester 2 2025/26, the current term (seed 030).
 -- Every row here is that term's (term_id, and term_label as a snapshot); the
@@ -49,8 +49,9 @@ SELECT UUID(), @term, @label, 'course', '2026-10-05', ss.staff_code, 'allocated'
 FROM course_support_staff ss
 JOIN courses c ON c.code = ss.course_code
 LEFT JOIN course_support sup ON sup.term_id = ss.term_id AND sup.course_code = c.code
-LEFT JOIN staff l ON l.code = (SELECT MIN(cs.staff_code) FROM course_staff cs
-                               WHERE cs.course_code = c.code AND cs.assignment_role = 'lecturer')
+LEFT JOIN staff l ON l.code = (SELECT cs.staff_code FROM course_staff cs
+                               WHERE cs.course_code = c.code AND cs.assignment_role = 'lecturer'
+                               ORDER BY cs.is_lead DESC, cs.staff_code LIMIT 1)
 WHERE ss.term_id = @term;
 
 -- 2. This week's seeded duty assignments, one row per person.
@@ -74,7 +75,7 @@ SET @mon = CURDATE() - INTERVAL WEEKDAY(CURDATE()) DAY;
 
 INSERT INTO allocation_log (id, term_id, term_label, kind, event_date, staff_code, how, note,
                             course_code, course_name, lecturer_code, lecturer_name, title, start_hour, duration_hours, actor_code) VALUES
-    (UUID(), @term, @label, 'duty', @mon - INTERVAL 4 DAY,  'MAB', 'auto',   NULL,                        'SCS2315', 'Electronics and Physical Computing', 'DAD', 'Dr. A. Dissanayake',  'Lab Assessment',          10, 2, 'MKA'),
-    (UUID(), @term, @label, 'duty', @mon - INTERVAL 4 DAY,  'MEQ', 'auto',   NULL,                        'SCS2315', 'Electronics and Physical Computing', 'DAD', 'Dr. A. Dissanayake',  'Lab Assessment',          10, 2, 'MKA'),
-    (UUID(), @term, @label, 'duty', @mon - INTERVAL 35 DAY, 'MNA', 'cover',  'covering MAB (Sick leave)', 'SCS3314', 'Database Programming',               'DLW', 'Dr. L. Weerasinghe',  'Project Progress Review', 13, 2, 'MKA'),
-    (UUID(), @term, @label, 'duty', @mon - INTERVAL 11 DAY, 'TMF', 'manual', 'added by hand',             'IS1210',  'Database Systems',                   'PJO', 'Prof. J. Opanayake',  'Lab Quiz',                9,  1, 'MKA');
+    (UUID(), @term, @label, 'duty', @mon - INTERVAL 4 DAY,  'MAB', 'auto',   NULL,                        'SCS2315', 'Electronics and Physical Computing', 'HBE', 'Dr. B. Karunaratne',   'Lab Assessment',          10, 2, 'MKA'),
+    (UUID(), @term, @label, 'duty', @mon - INTERVAL 4 DAY,  'MEQ', 'auto',   NULL,                        'SCS2315', 'Electronics and Physical Computing', 'HBE', 'Dr. B. Karunaratne',   'Lab Assessment',          10, 2, 'MKA'),
+    (UUID(), @term, @label, 'duty', @mon - INTERVAL 35 DAY, 'MNA', 'cover',  'covering MAB (Sick leave)', 'SCS3314', 'Database Programming',               'JSG', 'Prof. G. Senaratne',  'Project Progress Review', 13, 2, 'MKA'),
+    (UUID(), @term, @label, 'duty', @mon - INTERVAL 11 DAY, 'TMF', 'manual', 'added by hand',             'IS1210',  'Database Systems',                   'ENO', 'Dr. W. Wanigasekara',  'Lab Quiz',                9,  1, 'MKA');

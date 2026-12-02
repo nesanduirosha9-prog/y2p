@@ -378,8 +378,9 @@ class AllocationWriter
              FROM courses c
              LEFT JOIN course_support sup ON sup.term_id = :term AND sup.course_code = c.code
              LEFT JOIN staff l ON l.code = (
-                 SELECT MIN(cs.staff_code) FROM course_staff cs
-                 WHERE cs.course_code = c.code AND cs.assignment_role = 'lecturer')
+                 SELECT cs.staff_code FROM course_staff cs
+                 WHERE cs.course_code = c.code AND cs.assignment_role = 'lecturer'
+                 ORDER BY cs.is_lead DESC, cs.staff_code LIMIT 1)
              WHERE c.code = :course"
         );
         $stmt->execute(['term' => $term['id'], 'course' => $course]);

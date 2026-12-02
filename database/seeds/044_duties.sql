@@ -30,16 +30,16 @@ SET @term = (SELECT id FROM terms WHERE academic_year = '2025/26' AND semester =
 SET @d1 = UUID(), @d2 = UUID(), @d3 = UUID(), @d4 = UUID();
 
 INSERT INTO duties (id, term_id, request_id, requester_code, course_code, title, room_code, duty_date, start_hour, duration_hours, headcount, created_by) VALUES
-    (@d1, @term, NULL, 'DAD', 'SCS1310', 'OOP Lab Assessment',          'LABA', @mon,                  13, 2, 3, 'MKA'),
-    (@d2, @term, NULL, 'PRM', 'SCS2314', 'Middleware Practical Supervision', 'W002', @mon + INTERVAL 1 DAY, 8,  2, 2, 'MKA'),
-    (@d3, @term, NULL, 'DLO', 'IS2211',  'UI/UX Lab Quiz',              'LABB', @mon + INTERVAL 3 DAY, 13, 2, 2, 'MKA'),
-    (@d4, @term, NULL, 'DLW', 'SCS1309', 'SQL Lab Assessment',          'LABC', @mon + INTERVAL 4 DAY, 15, 1, 2, 'MKA');
+    (@d1, @term, NULL, 'LNC', 'SCS1310', 'OOP Lab Assessment',          'LABA', @mon,                  13, 2, 3, 'MKA'),
+    (@d2, @term, NULL, 'DKA', 'SCS2314', 'Middleware Practical Supervision', 'W002', @mon + INTERVAL 1 DAY, 8,  2, 2, 'MKA'),
+    (@d3, @term, NULL, 'DGS', 'IS2211',  'UI/UX Lab Quiz',              'LABB', @mon + INTERVAL 3 DAY, 13, 2, 2, 'MKA'),
+    (@d4, @term, NULL, 'JSG', 'SCS1309', 'SQL Lab Assessment',          'LABC', @mon + INTERVAL 4 DAY, 15, 1, 2, 'MKA');
 
 INSERT INTO duty_assignments (duty_id, staff_code, how, note, assigned_by) VALUES
     (@d1, 'TMF', 'auto',      NULL,           'MKA'),
     (@d1, 'MEM', 'auto',      NULL,           'MKA'),
     (@d1, 'MNA', 'auto',      NULL,           'MKA'),
-    (@d2, 'MKO', 'requested', 'named by PRM', 'MKA');
+    (@d2, 'MKO', 'requested', 'named by DKA', 'MKA');
 
 SET @lv = UUID();
 
