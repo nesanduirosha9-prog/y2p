@@ -63,6 +63,16 @@ class DutyDecisionsController extends Controller
             $response->json(['success' => false, 'message' => 'Send the ids of the requests to approve.'], 400);
             return;
         }
+        // A grouped request (the Assign Staff bar's groups) is approved as one:
+        // approving any group approves all of them.
+        $reqModel = new DutyRequestModel();
+        $all = [];
+        foreach ($ids as $id) {
+            foreach ($reqModel->groupIds($id) as $g) {
+                $all[$g] = true;
+            }
+        }
+        $ids = array_keys($all);
         $this->lock($response);
 
         // The allocator needs every week the requests run in.
@@ -79,7 +89,6 @@ class DutyDecisionsController extends Controller
         $alloc = DutyAllocator::load($from, $to);
 
         $model    = new DutyModel();
-        $reqModel = new DutyRequestModel();
         $created  = [];
         $results  = [];
         $approved = [];
@@ -88,10 +97,36 @@ class DutyDecisionsController extends Controller
         $pdo = Database::getConnection();
         $pdo->beginTransaction();
         try {
+            $checkedGroups = [];
+            $skipGroups    = [];
             foreach ($ids as $id) {
                 $req = $reqModel->lockPending($id);
                 if ($req === null) {
                     $skipped[] = 'A request was already decided, so it was skipped.';
+                    continue;
+                }
+                // Rooms of the Assign Staff bar's requests (groups, extra
+                // sessions) were free when sent, but a request holds nothing:
+                // check again. One group's room taken skips the whole request.
+                $gid = $req['group_id'];
+                if ($gid !== null && isset($skipGroups[$gid])) {
+                    continue;
+                }
+                if ($gid !== null && !isset($checkedGroups[$gid])) {
+                    $checkedGroups[$gid] = true;
+                    foreach ($reqModel->groupIds($id) as $member) {
+                        $m = $reqModel->find($member);
+                        if ($m !== null && $m['status'] === 'pending' && ($why = $this->roomProblem($pdo, $m)) !== null) {
+                            $skipGroups[$gid] = true;
+                            $skipped[] = $m['duty'] . ' (group ' . $m['group_no'] . '): ' . $why . ', so the whole request was skipped.';
+                            break;
+                        }
+                    }
+                    if (isset($skipGroups[$gid])) {
+                        continue;
+                    }
+                } elseif ($gid === null && ($why = $this->roomProblem($pdo, $req)) !== null) {
+                    $skipped[] = $req['duty'] . ': ' . $why . ', so it was skipped.';
                     continue;
                 }
                 // Only the request's teaching days from today on: a request is
@@ -142,6 +177,7 @@ class DutyDecisionsController extends Controller
 
                 $reqModel->markApproved($pdo, $req['id'], $_SESSION['staff_code']);
                 $approved[] = $req['id'];
+                if (($req['group_no'] ?? 1) <= 1)   // a grouped request is told once, with group 1
                 $this->tellRequester($req, 'Duty request approved',
                     $req['duty'] . ' · ' . $req['course'] . ': ' . count($dates) . ' dut' . (count($dates) === 1 ? 'y' : 'ies') . ' scheduled', 'success');
             }
@@ -188,6 +224,12 @@ class DutyDecisionsController extends Controller
             $response->json(['success' => false, 'message' => 'That request is not waiting for a decision.'], 404);
             return;
         }
+        // A grouped request is rejected as one (the requester is told once).
+        foreach ($model->groupIds($id) as $other) {
+            if ($other !== $id) {
+                $model->reject($other, $_SESSION['staff_code'], $note === '' ? null : $note);
+            }
+        }
 
         $this->tellRequester($req, 'Duty request rejected',
             $req['duty'] . ' · ' . $req['course'] . ($note === '' ? '' : ': ' . $note), 'warning');
@@ -200,6 +242,43 @@ class DutyDecisionsController extends Controller
      * Queues the same message for a request's sender and the lecturer it is
      * for (once if they are the same person: the lecturer sent it).
      */
+    /**
+     * Why a grouped or extra-session request's room can't be booked now, or
+     * null. Its room must have no duty at an overlapping time on any of its
+     * dates (duties created earlier in this approval included: same
+     * transaction), and, for an extra session, no other course's timetable
+     * class then. A plain request for a session's own room is not checked:
+     * more people for an existing session share its room on purpose.
+     */
+    private function roomProblem(\PDO $pdo, array $req): ?string
+    {
+        if ($req['room'] === '' || ($req['group_id'] === null && $req['kind'] !== 'extra')) {
+            return null;
+        }
+        $end = $req['start_hour'] + $req['duration_hours'];
+        $duty = $pdo->prepare(
+            "SELECT 1 FROM duties WHERE room_code = :room AND duty_date = :date
+             AND start_hour < :end AND start_hour + duration_hours > :start LIMIT 1"
+        );
+        $class = $pdo->prepare(
+            "SELECT course_code FROM timetable_sessions WHERE room_code = :room AND day_of_week = :day AND course_code <> :course
+             AND start_hour < :end AND start_hour + duration_hours > :start LIMIT 1"
+        );
+        foreach ($req['dates'] as $date) {
+            $label = (new \DateTimeImmutable($date))->format('D j M');
+            $duty->execute(['room' => $req['room'], 'date' => $date, 'start' => $req['start_hour'], 'end' => $end]);
+            if ($duty->fetchColumn() !== false) {
+                return $req['room'] . ' is already booked on ' . $label . ' at that time';
+            }
+            $class->execute(['room' => $req['room'], 'day' => strtolower((new \DateTimeImmutable($date))->format('D')),
+                             'course' => $req['course'], 'start' => $req['start_hour'], 'end' => $end]);
+            if (($c = $class->fetchColumn()) !== false) {
+                return $req['room'] . ' has a ' . $c . ' class on ' . $label . ' at that time';
+            }
+        }
+        return null;
+    }
+
     private function tellRequester(array $req, string $title, string $line, string $type): void
     {
         foreach (array_unique([$req['requester'], $req['sent_by']]) as $code) {

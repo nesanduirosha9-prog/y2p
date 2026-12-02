@@ -5,10 +5,8 @@ namespace app\controllers;
 use app\core\Controller;
 use app\core\Request;
 use app\models\CourseModel;
-use app\models\CourseWorkloadModel;
 use app\models\NotificationModel;
 use app\models\RoomModel;
-use app\models\TermModel;
 use app\models\TimetableSessionModel;
 
 // TimetableController: the weekly schedule grid at /timetable.
@@ -41,7 +39,7 @@ class TimetableController extends Controller
         'academic_staff' => [
             'view'      => 'instructor/timetable',
             'title'     => 'My Timetable',
-            'css_file'  => ['/css/timetable.css', '/css/instructor/timetable.css'],
+            'css_file'  => ['/css/timetable.css', '/css/instructor/timetable.css', '/css/instructor/staff_request.css'],
             'pageTitle' => 'My Timetable',
         ],
     ];
@@ -117,12 +115,24 @@ class TimetableController extends Controller
 
     $requests = []; // officers have none — only academic staff send schedule requests
     if ($role === 'academic_staff') {
-        $sessions = $sessionModel->forStaffManager($_SESSION['staff_code']);
-        // Plus the sessions they attend as an INSTRUCTOR of the current
-        // semester (Workload matrix: Practicals -> labs/practicals,
-        // Tutorials -> tutorials). They manage none of those, so without
-        // this an instructor's timetable was empty.
-        $sessions = self::withInstructorSessions($sessions, $_SESSION['staff_code']);
+        // The person's own teaching (decided 2026-12-02): every session of
+        // the courses they lecture, plus the sessions they attend as an
+        // instructor this term (their course's type: labs, tutorials, …).
+        // Not managed_by_code, which is the Timetable Officer who scheduled it.
+        $me   = $_SESSION['staff_code'];
+        $term = \app\models\TermModel::current();
+        $sessions = $sessionModel->forLecturer($me, \app\models\CourseWorkloadModel::semesterNumber());
+        if ($term !== null) {
+            $seen = [];
+            foreach ($sessions as $x) {
+                $seen[$x['course_code'] . '|' . $x['day_of_week'] . '|' . $x['start_hour']] = true;
+            }
+            foreach ((new \app\models\CourseWorkloadModel())->sessionsForInstructor($me, $term) as $x) {
+                if (!isset($seen[$x['course_code'] . '|' . $x['day_of_week'] . '|' . $x['start_hour']])) {
+                    $sessions[] = $x;
+                }
+            }
+        }
         $requests = $sessionModel->getRequestsForStaff($_SESSION['staff_code']);
 
         // Merge schedule requests into the standard sessions array
@@ -167,28 +177,6 @@ class TimetableController extends Controller
 
 
 
-
-    /**
-     * $sessions plus $staff's instructor sessions in the current term
-     * (CourseWorkloadModel::sessionsForInstructor(), same row shape), each
-     * session once: a course they both manage and instruct is not doubled.
-     */
-    private static function withInstructorSessions(array $sessions, string $staff): array
-    {
-        $term = TermModel::current();
-        if ($term === null) {
-            return $sessions;
-        }
-        $key = fn(array $s) => $s['course_code'] . '|' . $s['day_of_week'] . '|' . $s['start_hour'] . '|' . $s['session_type'];
-        $seen = array_flip(array_map($key, $sessions));
-        foreach ((new CourseWorkloadModel())->sessionsForInstructor($staff, $term) as $s) {
-            if (!isset($seen[$key($s)])) {
-                $seen[$key($s)] = true;
-                $sessions[] = $s;
-            }
-        }
-        return $sessions;
-    }
 
     public function schedule(Request $request)
     {
@@ -282,7 +270,7 @@ class TimetableController extends Controller
     $body = $request->getBody();
     $staffCode = $_SESSION['staff_code'] ?? null;
 
-    if (empty($body['request_id']) || !is_numeric($body['request_id'])) {
+    if (!self::isUuid($body['request_id'] ?? null)) {
         http_response_code(400);
 
         return json_encode([
@@ -292,7 +280,7 @@ class TimetableController extends Controller
     }
 
     $updateData = [
-        'request_id'         => (int) $body['request_id'],
+        'request_id'         => $body['request_id'],
         'requester_code'     => $staffCode,
         'for_how_many_weeks' => isset($body['for_how_many_weeks']) ? (int) $body['for_how_many_weeks'] : null,
         'description'        => array_key_exists('description', $body) ? $body['description'] : null,
@@ -354,7 +342,7 @@ class TimetableController extends Controller
     $body = $request->getBody();
     $staffCode = $_SESSION['staff_code'] ?? null;
 
-    if (empty($body['request_id']) || !is_numeric($body['request_id'])) {
+    if (!self::isUuid($body['request_id'] ?? null)) {
         http_response_code(400);
 
         return json_encode([
@@ -364,7 +352,7 @@ class TimetableController extends Controller
     }
 
     $deleteData = [
-        'request_id'     => (int) $body['request_id'],
+        'request_id'     => $body['request_id'],
         'requester_code' => $staffCode,
     ];
 
@@ -403,5 +391,12 @@ class TimetableController extends Controller
         'status' => 'error',
         'message' => 'Failed to delete schedule request'
     ]);
+    }
+
+    /** True if $value looks like a UUID (schedule request ids, migration 050). */
+    private static function isUuid($value): bool
+    {
+        return is_string($value)
+            && preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $value) === 1;
     }
 }

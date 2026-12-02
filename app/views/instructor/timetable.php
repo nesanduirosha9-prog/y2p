@@ -109,41 +109,16 @@ $requestGroups = array_values($requestGroups); // reindex to a plain numeric arr
             ?>
             <div id="staffFabContainer"
                  style="grid-column: 2 / span <?= $dayColumnSpan ?>; grid-row: <?= $lunchRowIndex ?>;">
-                <button type="button" id="staffFab" title="Assign Staff" aria-label="Assign Staff">
+                <button type="button" id="staffFab" title="Assign staff" aria-label="Assign staff">
                     <i class="fa-solid fa-user-tie"></i>
                 </button>
-
-                <div id="staffSearchBar" class="collapsed">
-                    <button type="button" id="staffSearchCancel" aria-label="Cancel">
-                        <i class="fa-solid fa-xmark"></i>
-                    </button>
-                    <input type="text" id="staffSearchInput" placeholder="Click a session to assign staff...">
-                    <button type="button" id="staffSearchSend" aria-label="Confirm">
-                        <i class="fa-solid fa-arrow-right"></i>
-                    </button>
-                </div>
+                <!-- The Assign Staff bar: filled by js/instructor/staff_request.js -->
+                <div id="assignBar" class="assign-bar" hidden></div>
             </div>
+            <!-- The Assign Staff bar's suggestions and their joining lines -->
+            <svg id="assignLines" aria-hidden="true"></svg>
         </div>
     </div>
-    <!-- <div id="staffFabContainer"> -->
-    <!-- Collapsed state: round icon button -->
-    <!-- <button type="button" id="staffFab" title="Assign Staff" aria-label="Assign Staff">
-        <i class="fa-solid fa-user-tie"></i>
-    </button> -->
-
-    <!-- Expanded state: search-bar style -->
-    <!-- <div id="staffSearchBar" class="collapsed">
-        <button type="button" id="staffSearchCancel" aria-label="Cancel">
-            <i class="fa-solid fa-xmark"></i>
-        </button>
-        <input type="text" id="staffSearchInput" placeholder="Click a session to assign staff...">
-        <button type="button" id="staffSearchSend" aria-label="Confirm">
-            <i class="fa-solid fa-arrow-right"></i>
-        </button>
-    </div>
-</div> -->
-
-<?php require_once \app\core\Application::$ROOT_DIR . '/views/components/staff_assign_panel.php'; ?>
 </div>
 
 <script id="requestedSlotsData" type="application/json">
@@ -154,9 +129,9 @@ $requestGroups = array_values($requestGroups); // reindex to a plain numeric arr
 </script>
 <?php require_once \app\core\Application::$ROOT_DIR . '/views/components/slot_request_panel.php'; ?>
 <?php require_once \app\core\Application::$ROOT_DIR . '/views/components/request_detail_panel.php'; ?>
-<?php require_once \app\core\Application::$ROOT_DIR . '/views/components/staff_slot_info_modal.php'; ?>
+<?php require_once \app\core\Application::$ROOT_DIR . '/views/components/staff_request_popup.php'; ?>
 
-<!-- The Assign Staff panel's request form (Part 1: duty requests) -->
-<script src="/js/duty_request_panel.js"></script>
 <script src="/js/instructor/timetable.js"></script>
+<!-- The Assign Staff bar and its settings popup (staff requests, groups) -->
+<script src="/js/instructor/staff_request.js"></script>
 <script src="/js/instructor/mini-calendar.js"></script>

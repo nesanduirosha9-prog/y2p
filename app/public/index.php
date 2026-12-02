@@ -337,6 +337,10 @@ $router->post('/workload/requests/{id}/reject', function (Request $request, Resp
 $router->get('/workload/requests/session', function (Request $request, Response $response) {
     return (new DutyRequestsController())->session($request, $response);
 });
+// The Assign Staff bar's settings popup: defaults, the week, group placements.
+$router->get('/workload/requests/plan', function (Request $request, Response $response) {
+    return (new DutyRequestsController())->plan($request, $response);
+});
 $router->post('/workload/requests', function (Request $request, Response $response) {
     return (new DutyRequestsController())->store($request, $response);
 });

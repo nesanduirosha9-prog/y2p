@@ -255,7 +255,7 @@ class CalendarWriter
 
             $pdo->prepare("DELETE FROM term_periods WHERE term_id = :term")->execute(['term' => $term['id']]);
             $insert = $pdo->prepare(
-                "INSERT INTO term_periods (id, term_id, from_date, to_date, kind, name, created_by, created_at)
+                "INSERT INTO term_periods (id, term_id, from_date, `to_date`, kind, name, created_by, created_at)
                  VALUES (:id, :term, :from, :to, :kind, :name, :by, :at)"
             );
             foreach (self::periods($cal) as $row) {

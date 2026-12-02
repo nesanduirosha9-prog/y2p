@@ -63,7 +63,9 @@ class DutyRequestModel
      * transaction. Returns the new id. $r:
      *   ['requester' => 'PRM', 'sent_by' => 'MAB', 'course' => 'CS2201',
      *    'category' => 'practical', 'title' => '…', 'room' => 'LAB-B' or '',
-     *    'start_hour' => 8, 'duration_hours' => 2, 'headcount' => 3, 'note' => '']
+     *    'start_hour' => 8, 'duration_hours' => 2, 'headcount' => 3, 'note' => '',
+     *    optional, for the Assign Staff bar (migration 051):
+     *    'kind' => 'session' | 'extra', 'group_id' => '…', 'group_no' => 2, 'group_size' => 54]
      * The controller has checked every value first. The request goes into
      * the CURRENT term.
      * @throws \DomainException no published term
@@ -75,9 +77,11 @@ class DutyRequestModel
 
         $id = Uuid::v4();
         $pdo->prepare(
-            "INSERT INTO duty_requests (id, term_id, requester_code, sent_by_code, course_code, category, title, room_code,
+            "INSERT INTO duty_requests (id, term_id, requester_code, sent_by_code, course_code, category, kind,
+                                        group_id, group_no, group_size, title, room_code,
                                         start_hour, duration_hours, headcount, note)
-             VALUES (:id, :term, :requester, :sent_by, :course, :category, :title, :room,
+             VALUES (:id, :term, :requester, :sent_by, :course, :category, :kind,
+                     :group_id, :group_no, :group_size, :title, :room,
                      :start, :duration, :headcount, :note)"
         )->execute([
             'id'        => $id,
@@ -86,6 +90,10 @@ class DutyRequestModel
             'sent_by'   => $r['sent_by'],
             'course'    => $r['course'],
             'category'  => $r['category'],
+            'kind'       => $r['kind'] ?? 'session',
+            'group_id'   => $r['group_id'] ?? null,
+            'group_no'   => $r['group_no'] ?? null,
+            'group_size' => $r['group_size'] ?? null,
             'title'     => $r['title'],
             'room'      => $r['room'] === '' ? null : $r['room'],
             'start'     => $r['start_hour'],
@@ -157,6 +165,24 @@ class DutyRequestModel
         }
         $rows = $this->fetch("q.id = :id AND q.status = 'pending' AND q.term_id = :term", ['id' => $id, 'term' => $term], true);
         return $rows[0] ?? null;
+    }
+
+    /**
+     * The ids of every request in $id's group (itself included), or [$id]
+     * when it is not grouped. A grouped request is decided as one.
+     */
+    public function groupIds(string $id): array
+    {
+        $pdo  = Database::getConnection();
+        $stmt = $pdo->prepare("SELECT group_id FROM duty_requests WHERE id = :id");
+        $stmt->execute(['id' => $id]);
+        $group = $stmt->fetchColumn();
+        if (!$group) {
+            return [$id];
+        }
+        $stmt = $pdo->prepare("SELECT id FROM duty_requests WHERE group_id = :g ORDER BY group_no");
+        $stmt->execute(['g' => $group]);
+        return $stmt->fetchAll(PDO::FETCH_COLUMN);
     }
 
     /** One request by id, any status, in the pending() shape, or null. */
@@ -235,7 +261,9 @@ class DutyRequestModel
         //    TERM (allocations are per term).
         $stmt = $pdo->prepare(
             "SELECT q.id, q.requester_code, r.name AS requester_name, q.sent_by_code, sb.name AS sent_by_name,
-                    q.course_code, c.title AS course_name, q.category, q.title, q.room_code,
+                    q.course_code, c.title AS course_name, q.category, q.kind, q.group_id, q.group_no, q.group_size,
+                    (SELECT COUNT(*) FROM duty_requests g WHERE g.group_id = q.group_id) AS group_count,
+                    q.title, q.room_code,
                     q.start_hour, q.duration_hours, q.headcount, q.note, q.status, q.decision_note,
                     q.term_id, t.academic_year, t.semester,
                     (SELECT MIN(d.duty_date) FROM duty_request_dates d WHERE d.request_id = q.id) AS first_date,
@@ -247,7 +275,7 @@ class DutyRequestModel
              JOIN courses c  ON c.code = q.course_code
              JOIN terms t    ON t.id = q.term_id
              WHERE $where
-             ORDER BY first_date, q.start_hour, q.created_at, q.id" . ($forUpdate ? ' FOR UPDATE' : '')
+             ORDER BY first_date, q.start_hour, q.created_at, q.group_no, q.id" . ($forUpdate ? ' FOR UPDATE' : '')
         );
         $stmt->execute($params);
         $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
@@ -302,6 +330,11 @@ class DutyRequestModel
                 'course'          => $r['course_code'],
                 'course_name'     => $r['course_name'],
                 'category'        => $r['category'],
+                'kind'            => $r['kind'],
+                'group_id'        => $r['group_id'],                       // null = not grouped
+                'group_no'        => $r['group_no'] === null ? null : (int) $r['group_no'],
+                'group_count'     => $r['group_id'] === null ? 1 : (int) $r['group_count'],
+                'group_size'      => $r['group_size'] === null ? null : (int) $r['group_size'],
                 'duty'            => $r['title'],
                 'room'            => $r['room_code'] ?? '',
                 'dates'           => $myDates,

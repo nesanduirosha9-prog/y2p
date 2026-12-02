@@ -27,7 +27,7 @@ SET @s124 = (SELECT id FROM terms WHERE academic_year = '2024/25' AND semester =
     @s225 = (SELECT id FROM terms WHERE academic_year = '2025/26' AND semester = 2),   -- published
     @s126 = (SELECT id FROM terms WHERE academic_year = '2026/27' AND semester = 1);   -- draft, assumed
 DELETE FROM term_periods WHERE term_id IN (@s124, @s224, @s125, @s225, @s126);
-INSERT INTO term_periods (id, term_id, from_date, to_date, kind, name)
+INSERT INTO term_periods (id, term_id, from_date, `to_date`, kind, name)
 SELECT UUID(), t, f, e, k, n FROM (
     -- Semester 1 2024/25 (assumed): 7 + 8 teaching weeks
               SELECT @s124 AS t, DATE('2025-05-26') AS f, DATE('2025-07-13') AS e, 'teaching' AS k, NULL AS n

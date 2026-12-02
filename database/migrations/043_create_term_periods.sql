@@ -35,7 +35,7 @@ CREATE TABLE term_periods (
     id          CHAR(36)     NOT NULL PRIMARY KEY,
     term_id     CHAR(36)     NOT NULL,
     from_date   DATE         NOT NULL,
-    to_date     DATE         NOT NULL,
+    `to_date`     DATE         NOT NULL,
     kind        ENUM('teaching','break','study_leave','exams','evaluation','holiday') NOT NULL,
     name        VARCHAR(80)  NULL,
     created_by  VARCHAR(12)  NULL,
@@ -43,10 +43,10 @@ CREATE TABLE term_periods (
     INDEX idx_term_periods_term (term_id, from_date),
     CONSTRAINT fk_term_period_term FOREIGN KEY (term_id)    REFERENCES terms(id)   ON DELETE RESTRICT,
     CONSTRAINT fk_term_period_by   FOREIGN KEY (created_by) REFERENCES staff(code) ON DELETE SET NULL,
-    CONSTRAINT chk_term_period_order   CHECK (from_date <= to_date),
+    CONSTRAINT chk_term_period_order   CHECK (from_date <= `to_date`),
     -- a holiday is one weekday; every other period is whole weeks, Monday to Sunday
     CONSTRAINT chk_term_period_shape   CHECK (
-        (kind = 'holiday' AND from_date = to_date AND WEEKDAY(from_date) < 5)
-        OR (kind <> 'holiday' AND WEEKDAY(from_date) = 0 AND WEEKDAY(to_date) = 6)
+        (kind = 'holiday' AND from_date = `to_date` AND WEEKDAY(from_date) < 5)
+        OR (kind <> 'holiday' AND WEEKDAY(from_date) = 0 AND WEEKDAY(`to_date`) = 6)
     )
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

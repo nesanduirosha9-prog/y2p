@@ -321,6 +321,41 @@ class DutyAllocator
     }
 
     /**
+     * Everyone who can take $duty (reasonsAgainst() is empty), best first,
+     * for the Assign Staff bar's staff lists:
+     *   1. not picked yet in this request ($used: code => times picked in
+     *      earlier groups of the same request; picked once drops you below
+     *      everyone else, decided 2026-12-01)
+     *   2. the course's own instructors ($courseStaff)
+     *   3. fewest duties that week (counting $used), then fewest course
+     *      hours, then code: the fairness rule of evaluate()
+     * $exclude: codes never listed (the lecturer and whoever is asking).
+     *   [['code' => 'MEQ', 'name' => 'Ms. E. Qadir', 'duties' => 0, 'hours' => 4.0, 'course' => true], …]
+     */
+    public function ranked(array $duty, array $courseStaff = [], array $used = [], array $exclude = []): array
+    {
+        $rows = [];
+        foreach ($this->staff as $code => $s) {
+            $code = (string) $code;
+            if (in_array($code, $exclude, true) || $this->reasonsAgainst($code, $duty) !== []) {
+                continue;
+            }
+            $rows[] = [
+                'code'   => $code,
+                'name'   => $s['name'],
+                'duties' => $this->dutyCount($code, $duty['date']),
+                'hours'  => $this->hours[$code] ?? 0.0,
+                'course' => in_array($code, $courseStaff, true),
+            ];
+        }
+        usort($rows, fn($a, $b) =>
+            [($used[$a['code']] ?? 0) > 0, !$a['course'], $a['duties'] + ($used[$a['code']] ?? 0), $a['hours'], $a['code']]
+            <=>
+            [($used[$b['code']] ?? 0) > 0, !$b['course'], $b['duties'] + ($used[$b['code']] ?? 0), $b['hours'], $b['code']]);
+        return $rows;
+    }
+
+    /**
      * What is wrong with the people already on $duty: code => problem, for
      * those who have one, in the order the board shows them; the Replace note
      * is built from it.

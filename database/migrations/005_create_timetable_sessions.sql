@@ -33,39 +33,5 @@ CREATE TABLE timetable_sessions (
     INDEX idx_sessions_filter (department, semester, year_of_study)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-
-
--- 1. Main table for the overall request metadata
-CREATE TABLE timetable_schedule_requests (
-    id                 INT AUTO_INCREMENT PRIMARY KEY,
-    requester_code     VARCHAR(12) NOT NULL,
-    course_code        VARCHAR(20) NOT NULL,
-    for_how_many_weeks TINYINT NOT NULL DEFAULT 1,
-    description        TEXT,
-    status             ENUM('pending', 'approved', 'rejected') NOT NULL DEFAULT 'pending',
-    created_at         TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at         TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-
-    CONSTRAINT fk_schedreq_requester
-        FOREIGN KEY (requester_code)
-        REFERENCES staff(code)
-        ON DELETE CASCADE,
-
-    CONSTRAINT fk_schedreq_course
-        FOREIGN KEY (course_code)
-        REFERENCES courses(code)
-        ON DELETE CASCADE
-) ENGINE=InnoDB
-  DEFAULT CHARSET=utf8mb4
-  COLLATE=utf8mb4_unicode_ci;
-
-  
--- 2. Child table for the specific time slots in the request
-CREATE TABLE timetable_schedule_request_slots (
-    id             INT AUTO_INCREMENT PRIMARY KEY,
-    request_id     INT NOT NULL,
-    day_of_week    ENUM('mon','tue','wed','thu','fri') NOT NULL,
-    start_hour     TINYINT NOT NULL,
-    duration_hours TINYINT NOT NULL DEFAULT 1,
-    CONSTRAINT fk_schedreq_slots FOREIGN KEY (request_id) REFERENCES timetable_schedule_requests(id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+-- The schedule-request tables that used to follow here moved to
+-- 050_create_schedule_requests.sql (see its header).
